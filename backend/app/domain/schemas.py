@@ -78,13 +78,59 @@ class RouteResponse(BaseModel):
     cost_usd: float
 
 
+# --------------------------------------------------------------------------- #
+# knowledge base
+# --------------------------------------------------------------------------- #
+class KbSourceType(StrEnum):
+    """How a document's text was obtained. Stored verbatim in `source_type`."""
+
+    text = "text"
+    markdown = "markdown"
+    pdf = "pdf"
+    html = "html"
+
+
+class KbDocumentStatus(StrEnum):
+    pending = "pending"
+    ready = "ready"
+    failed = "failed"
+
+
 class KbIngestRequest(BaseModel):
+    """JSON paste path (`POST /kb/documents`)."""
+
     title: str = Field(min_length=1, max_length=300)
-    content: str = Field(min_length=1)
-    source_url: str | None = None
-    product: str | None = None
-    version: str | None = None
-    locale: str = "en"
+    content: str = Field(min_length=1, max_length=5_000_000)
+    source_url: str | None = Field(default=None, max_length=2048)
+    product: str | None = Field(default=None, max_length=120)
+    version: str | None = Field(default=None, max_length=64)
+    locale: str = Field(default="en", max_length=16)
+
+
+class KbSourceCreate(BaseModel):
+    """URL ingestion (`POST /kb/sources`). `http`/`https` only."""
+
+    url: str = Field(min_length=8, max_length=2048)
+    title: str | None = Field(default=None, max_length=300)
+    product: str | None = Field(default=None, max_length=120)
+    version: str | None = Field(default=None, max_length=64)
+    locale: str = Field(default="en", max_length=16)
+
+
+class KbDocumentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    title: str
+    source_type: str
+    source_url: str | None
+    product: str | None
+    version: str | None
+    locale: str
+    status: KbDocumentStatus
+    content_hash: str | None
+    updated_at: datetime
+    chunk_count: int = 0
 
 
 class KbIngestResponse(BaseModel):
@@ -92,17 +138,41 @@ class KbIngestResponse(BaseModel):
     chunk_count: int
     embedding_model: str
     dimensions: int
+    status: KbDocumentStatus = KbDocumentStatus.ready
+    source_type: KbSourceType = KbSourceType.text
+    # True when an identical document (same org, same content hash) already
+    # existed and nothing new was written.
+    reused: bool = False
+
+
+class KbReindexResponse(BaseModel):
+    document_id: UUID
+    chunk_count: int
+    embedding_model: str
+    dimensions: int
 
 
 class KbSearchRequest(BaseModel):
-    query: str = Field(min_length=1)
-    top_k: int = 10
+    query: str = Field(min_length=1, max_length=4000)
+    top_k: int = Field(default=8, ge=1, le=50)
+    # Applied as SQL filters *before* ranking; never post-filters.
+    product: str | None = Field(default=None, max_length=120)
+    version: str | None = Field(default=None, max_length=64)
+    locale: str | None = Field(default=None, max_length=16)
+    max_per_document: int = Field(default=3, ge=1, le=20)
 
 
 class KbSearchHit(BaseModel):
     chunk_id: str
     score: float
     text: str
+    document_id: str | None = None
+    document_title: str | None = None
+    section_path: str | None = None
+    chunk_index: int | None = None
+    # Per-retriever scores, kept for debugging the hybrid merge.
+    vector_score: float | None = None
+    text_score: float | None = None
 
 
 class ProviderStatus(BaseModel):

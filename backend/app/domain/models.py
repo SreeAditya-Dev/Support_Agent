@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for the Week-1 core schema.
+"""SQLAlchemy 2.0 ORM models for the core schema (Weeks 1–2).
 
 These mirror `backend/scripts/init_db.py` column-for-column (that script is the
 schema source of truth until Alembic owns it). Do not rename columns or change
@@ -23,6 +23,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     ARRAY,
     Boolean,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -33,7 +34,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -195,6 +196,95 @@ class TicketMessage(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class KbDocument(Base):
+    """One ingested knowledge-base document (text/paste, upload or URL).
+
+    `status` is the ingestion state: `pending` while chunks are being embedded,
+    `ready` once the document is searchable, `failed` if ingestion aborted. Only
+    `ready` documents are visible to retrieval, so a half-ingested document is
+    never returned (PLAN §6.1 step 8).
+
+    `content_hash` is the SHA-256 of the normalized extracted text and makes
+    re-ingestion idempotent: the same bytes in the same org reuse the existing
+    ready document instead of duplicating chunks.
+    """
+
+    __tablename__ = "kb_documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    source_type: Mapped[str] = mapped_column(
+        Text, nullable=False, default="text", server_default=text("'text'")
+    )
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    product: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locale: Mapped[str] = mapped_column(
+        Text, nullable=False, default="en", server_default=text("'en'")
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="ready", server_default=text("'ready'")
+    )
+    content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class KbChunk(Base):
+    """A retrievable slice of a `kb_documents` row.
+
+    `tsv` is a **generated** column
+    (`GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED`), so it is
+    mapped read-only through `Computed` — SQLAlchemy omits it from INSERT and
+    UPDATE, and Postgres recomputes it from `content`. Writing to it would raise
+    `GeneratedAlwaysError`.
+
+    Retrieval reads `embedding` (pgvector, HNSW cosine) and `tsv` (GIN) directly;
+    see `app/repositories/kb.py`.
+    """
+
+    __tablename__ = "kb_chunks"
+    __table_args__ = (UniqueConstraint("document_id", "chunk_index"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("kb_documents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    section_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    tsv: Mapped[str | None] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('simple', content)", persisted=True),
+        nullable=True,
     )
 
 

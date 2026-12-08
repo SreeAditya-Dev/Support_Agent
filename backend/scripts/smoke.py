@@ -168,9 +168,40 @@ def main() -> int:
                     "content": (
                         "# Refunds\n\nDuplicate charges are refunded within 5 business days."
                     ),
+                    "product": "triagedesk",
                 },
             )
             print("POST /api/v1/kb/documents   ->", kb.status_code, kb.json()["chunk_count"])
+
+            upload = client.post(
+                "/api/v1/kb/documents/upload",
+                files={
+                    "file": (
+                        "shipping.md",
+                        b"# Shipping\n\nOrders ship within two business days.",
+                        "text/markdown",
+                    )
+                },
+            )
+            print(
+                "POST /kb/documents/upload   ->",
+                upload.status_code,
+                upload.json().get("source_type"),
+            )
+
+            listed = client.get("/api/v1/kb/documents")
+            print(
+                "GET  /api/v1/kb/documents   ->",
+                listed.status_code,
+                f"{len(listed.json())} document(s)",
+            )
+
+            reindexed = client.post(f"/api/v1/kb/documents/{kb.json()['document_id']}/reindex")
+            print(
+                "POST /kb/documents/{id}/reindex ->",
+                reindexed.status_code,
+                reindexed.json().get("chunk_count"),
+            )
 
             search = client.post(
                 "/api/v1/kb/search",
