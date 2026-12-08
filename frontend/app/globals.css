@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+@theme {
+  --color-surface: #0b0f1c;
+  --color-surface-2: #111827;
+  --color-ink: #ffffff;
+  --color-ink-soft: #c7cad1;
+  --color-line: #1e2236;
+  --color-primary: #818cf8;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
