@@ -6,7 +6,11 @@
 - `frontend/` — Next.js 15 App Router UI. API client in `lib/api.ts`; intake form in `components/ticket-intake.tsx`.
 - `PLAN.md` — design intent (architecture, routing, model ladder, cost). `PLAN.md` §9.2 still says `apps/api`/`apps/web`; the real directories are `backend/`/`frontend/`.
 - Current state: routing, ticket, and KB endpoints work with **in-memory stores**. Postgres/pgvector + Redis plumbing and `scripts/init_db.py` exist, but auth, orgs/RLS, Alembic migrations, the Arq worker, Docker Compose, and CI are **not implemented**.
-- No `.git` or CI workflow in this checkout; verification is via the local scripts below, not git/CI.
+- Git repo on `main`, remote `origin` → `github.com/SreeAditya-Dev/Support_Agent`. No CI
+  workflow yet; verification is via the local scripts below, not git/CI.
+- Commit history is Conventional Commits, one concern per commit (`chore:`, `docs:`,
+  `feat(api):`, `feat(web):`, `feat(infra):`, `test(api):`, `test(e2e):`). 52 files tracked;
+  `.env`, `.env.local`, `.venv/`, `node_modules/`, `.next/`, and `.opencode/` are ignored.
 
 ## Commands (Windows PowerShell)
 
