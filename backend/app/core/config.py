@@ -1,0 +1,80 @@
+"""Application settings, loaded from the repo-root `.env` (or backend/.env)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ENV_FILES = (
+    REPO_ROOT / ".env",
+    REPO_ROOT / "backend" / ".env",
+)
+
+Provider = Literal["fake", "live"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILES,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # ---------- app ----------
+    app_env: str = "development"
+    app_name: str = "TriageDesk"
+    app_base_url: str = "http://localhost:8000"
+    web_origin: str = "http://localhost:3000"
+    secret_key: str = "dev-only-change-me"
+
+    # ---------- infra ----------
+    database_url: str = "postgresql+asyncpg://triagedesk:triagedesk@localhost:5432/triagedesk"
+    redis_url: str = "redis://localhost:6379/0"
+    s3_endpoint: str = "http://localhost:9000"
+    s3_access_key: str = "minioadmin"
+    s3_secret_key: str = "minioadmin"
+    s3_bucket: str = "triagedesk"
+
+    # ---------- provider switches ----------
+    decision_provider: Provider = "fake"
+    embedding_provider: Provider = "fake"
+    generation_provider: Provider = "fake"
+
+    # ---------- gemini ----------
+    gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_decision_model: str = "gemini-decision-1"
+    gemini_embed_model: str = "gemini-embedding-2"
+
+    # ---------- anthropic ----------
+    anthropic_api_key: str = ""
+    anthropic_base_url: str = "https://api.anthropic.com"
+    anthropic_model: str = "claude-haiku-5-5"
+    anthropic_max_output_tokens: int = 1024
+
+    # ---------- nvidia nim ----------
+    nvidia_api_key: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_embed_model: str = "nvidia/nemotron-3.5-embed-8b"
+
+    # ---------- retrieval / thresholds ----------
+    embedding_dimensions: int = 1536
+    retrieval_top_k: int = 20
+    retrieval_rerank_top_n: int = 6
+    duplicate_cosine_threshold: float = 0.86
+    auto_route_confidence: float = 0.70
+    groundedness_threshold: float = 0.85
+
+    @property
+    def is_dev(self) -> bool:
+        return self.app_env == "development"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
