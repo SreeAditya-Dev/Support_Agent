@@ -1,0 +1,139 @@
+"""Database engine + session plumbing.
+
+The configured `DATABASE_URL` is a plain libpq URL (`postgresql://…?sslmode=require`).
+SQLAlchemy needs the asyncpg driver, and asyncpg rejects a few libpq-only query
+params. `normalize_url()` does that translation once, so every caller — the API,
+the worker, the migration scripts — gets a URL that actually connects.
+
+Neon's `-pooler` endpoints run pgBouncer in transaction mode, which cannot keep
+server-side prepared statements across transactions. Connecting through the pooler
+without disabling the statement cache produces intermittent
+`DuplicatePreparedStatementError`. `build_engine()` detects the pooler host and
+turns the cache off automatically.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import AsyncIterator
+from functools import lru_cache
+
+from sqlalchemy import text
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+# Query params libpq understands but asyncpg does not. `channel_binding` is
+# emitted by Neon's connection-string generator and breaks asyncpg outright.
+_LIBPQ_ONLY_PARAMS = frozenset({"channel_binding", "gssencmode", "target_session_attrs"})
+
+# libpq spells TLS policy `sslmode`; asyncpg spells it `ssl`. Both accept the same
+# values (disable/allow/prefer/require/verify-ca/verify-full).
+_SSLMODE_VALUES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+
+
+def normalize_url(raw: str) -> URL:
+    """Turn a libpq-style Postgres URL into one the asyncpg dialect accepts."""
+    url = make_url(raw)
+    if url.drivername in {"postgres", "postgresql"}:
+        url = url.set(drivername="postgresql+asyncpg")
+
+    query = {key: value for key, value in url.query.items() if key not in _LIBPQ_ONLY_PARAMS}
+
+    sslmode = query.pop("sslmode", None)
+    if sslmode is not None and "ssl" not in query:
+        query["ssl"] = sslmode if str(sslmode).lower() in _SSLMODE_VALUES else "require"
+
+    return url.set(query=query)
+
+
+def is_pooled_endpoint(url: URL) -> bool:
+    """Neon / Supabase / most managed poolers put `-pooler` (or pgbouncer) in the host."""
+    host = (url.host or "").lower()
+    return "-pooler" in host or "pgbouncer" in host
+
+
+def build_engine(url: URL) -> AsyncEngine:
+    connect_args: dict[str, object] = {"server_settings": {"application_name": "triagedesk"}}
+    if is_pooled_endpoint(url):
+        # Transaction-mode pooling cannot survive server-side prepared statements.
+        # `statement_cache_size` is the asyncpg kwarg; `prepared_statement_cache_size`
+        # is a libpq/SQLAlchemy-level knob and MUST NOT be forwarded to asyncpg.
+        connect_args["statement_cache_size"] = 0
+    return create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        pool_recycle=1800,
+        connect_args=connect_args,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_engine() -> AsyncEngine:
+    settings = get_settings()
+    url = normalize_url(settings.database_url)
+    logger.info(
+        "db engine: host=%s db=%s pooled=%s driver=%s",
+        url.host,
+        url.database,
+        is_pooled_endpoint(url),
+        url.drivername,
+    )
+    return build_engine(url)
+
+
+@lru_cache(maxsize=1)
+def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(
+        bind=get_engine(),
+        expire_on_commit=False,
+        autoflush=False,
+    )
+
+
+async def get_session() -> AsyncIterator[AsyncSession]:
+    """FastAPI dependency."""
+    async with get_sessionmaker()() as session:
+        yield session
+
+
+async def dispose_engine() -> None:
+    if get_engine.cache_info().currsize:
+        await get_engine().dispose()
+
+
+async def ping_database() -> dict[str, object]:
+    """Cheap readiness probe. Never raises — reports the failure instead."""
+    started = time.perf_counter()
+    try:
+        async with get_engine().connect() as connection:
+            version = (await connection.execute(text("SELECT version()"))).scalar_one()
+            vector = (
+                await connection.execute(
+                    text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+                )
+            ).scalar_one_or_none()
+        latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        return {
+            "ok": True,
+            "latency_ms": latency_ms,
+            "server": str(version).split(" on ")[0],
+            "pgvector": vector or "not installed",
+        }
+    except Exception as exc:  # noqa: BLE001 - readiness probes must not raise
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
