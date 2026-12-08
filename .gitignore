@@ -1,1 +1,38 @@
-/.opencode
+# --- secrets ---
+.env
+.env.*
+!.env.example
+!.env.local.example
+!.env.*.example
+*.pem
+*.key
+
+# --- opencode local state ---
+.opencode/
+
+# --- python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# --- node / next ---
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+next-env.d.ts
+*.tsbuildinfo
+
+# --- data / artifacts ---
+evals/reports/
+*.sqlite
+*.db
+.DS_Store
+Thumbs.db
