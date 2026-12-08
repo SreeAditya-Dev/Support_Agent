@@ -6,6 +6,10 @@
 !.env.*.example
 *.pem
 *.key
+.agents/
+.claude/
+.gemini/
+.mcp.json
 
 # --- opencode local state ---
 .opencode/
