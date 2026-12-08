@@ -1,56 +1,326 @@
+/**
+ * Typed client for the TriageDesk API (Week 1 surface).
+ *
+ * Every call sends `credentials: "include"` because the session lives in an
+ * httpOnly `td_session` cookie set by the API origin. Tokens are never read or
+ * stored by JavaScript; there is nothing in localStorage/sessionStorage.
+ */
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export type RouteResult = {
-  team: string;
-  confidence: number;
-  needs_review: boolean;
-  severity: number | null;
-  churn_risk: number | null;
-  in_scope: number | null;
-  model: string;
-  latency_ms: number;
-  cost_usd: number;
+export const API_BASE_URL = API_URL;
+
+// --------------------------------------------------------------------------- //
+// types (mirror backend/app/domain/schemas.py)
+// --------------------------------------------------------------------------- //
+export type UserRole = "owner" | "agent" | "requester";
+
+export type TicketStatus =
+  | "new"
+  | "open"
+  | "pending"
+  | "resolved"
+  | "closed"
+  | "escalated";
+
+export type TicketPriority = "low" | "normal" | "high" | "urgent";
+
+export type TicketChannel = "web" | "email" | "api";
+
+export type Organization = {
+  id: string;
+  name: string;
+  slug: string;
+  plan: string;
 };
 
+export type User = {
+  id: string;
+  org_id: string;
+  email: string;
+  name: string;
+  locale: string;
+  role: UserRole;
+  created_at: string;
+};
+
+export type Session = {
+  user: User;
+  org: Organization;
+};
+
+/** Row shape returned by `GET /tickets`. */
 export type Ticket = {
   id: string;
   subject: string;
   body: string;
-  status: string;
-  channel: string;
+  status: TicketStatus;
+  channel: TicketChannel;
   team: string | null;
   confidence: number | null;
   created_at: string;
 };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    throw new Error(`API ${response.status}: ${await response.text()}`);
+export type Message = {
+  id: string;
+  ticket_id: string;
+  author_id: string | null;
+  role: UserRole;
+  body: string;
+  is_internal: boolean;
+  created_at: string;
+};
+
+export type RoutingInfo = {
+  model: string;
+  predicted_team: string | null;
+  confidence: number | null;
+  created_at: string;
+};
+
+/** `GET /tickets/{id}` — messages are already visibility-filtered by the API. */
+export type TicketDetail = Ticket & {
+  priority: TicketPriority | null;
+  requester_id: string | null;
+  assignee_id: string | null;
+  team_id: string | null;
+  language: string | null;
+  resolved_at: string | null;
+  messages: Message[];
+  routing: RoutingInfo | null;
+};
+
+export type Team = {
+  id: string;
+  org_id: string;
+  name: string;
+  description: string;
+  keywords: string[];
+  active: boolean;
+};
+
+export type RegisterInput = {
+  orgName: string;
+  email: string;
+  password: string;
+  name?: string;
+};
+
+export type LoginInput = {
+  email: string;
+  password: string;
+  /** Only needed when one email belongs to several organizations. */
+  orgSlug?: string;
+};
+
+export type TicketListParams = {
+  status?: TicketStatus;
+  teamId?: string;
+  assigneeId?: string;
+  limit?: number;
+};
+
+export type TicketCreateInput = {
+  subject: string;
+  body: string;
+  channel?: TicketChannel;
+};
+
+export type TicketPatch = {
+  status?: TicketStatus;
+  priority?: TicketPriority | null;
+  team_id?: string | null;
+  assignee_id?: string | null;
+};
+
+export type MessageCreateInput = {
+  body: string;
+  is_internal?: boolean;
+};
+
+// --------------------------------------------------------------------------- //
+// errors
+// --------------------------------------------------------------------------- //
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(message: string, status: number, detail?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
   }
-  return (await response.json()) as T;
+
+  /** True only for `401`. A dead API is status 0 and surfaces as an error. */
+  get isUnauthenticated(): boolean {
+    return this.status === 401;
+  }
 }
 
-export function previewRoute(subject: string, body: string) {
-  return request<RouteResult>("/api/v1/route/preview", {
+type ApiFieldError = { msg?: unknown; loc?: unknown };
+
+function extractDetail(payload: unknown): string | null {
+  if (payload === null || typeof payload !== "object") return null;
+
+  const detail = (payload as { detail?: unknown }).detail;
+  if (typeof detail === "string") return detail;
+
+  // FastAPI validation errors: [{ type, loc, msg, input }]
+  if (Array.isArray(detail)) {
+    const messages = (detail as ApiFieldError[])
+      .map((item) => (typeof item.msg === "string" ? item.msg : null))
+      .filter((msg): msg is string => Boolean(msg));
+    if (messages.length > 0) return messages.join(" · ");
+  }
+
+  return null;
+}
+
+// --------------------------------------------------------------------------- //
+// transport
+// --------------------------------------------------------------------------- //
+type ApiRequestInit = Omit<RequestInit, "body"> & { body?: unknown };
+
+function buildQuery(params: Record<string, string | number | undefined | null>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+async function request<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
+  const { body, headers, ...rest } = init;
+  const finalHeaders = new Headers(headers);
+  let payload: BodyInit | undefined;
+
+  if (body !== undefined) {
+    finalHeaders.set("Content-Type", "application/json");
+    payload = JSON.stringify(body);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      ...rest,
+      body: payload,
+      headers: finalHeaders,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(
+      `Cannot reach the TriageDesk API at ${API_URL}. Is the backend running?`,
+      0,
+    );
+  }
+
+  const text = await response.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+
+  if (!response.ok) {
+    const message =
+      extractDetail(data) ?? `Request failed with status ${response.status}`;
+    throw new ApiError(message, response.status, data);
+  }
+
+  return (data ?? undefined) as T;
+}
+
+// --------------------------------------------------------------------------- //
+// auth
+// --------------------------------------------------------------------------- //
+export function register(input: RegisterInput) {
+  return request<Session>("/api/v1/auth/register", {
     method: "POST",
-    body: JSON.stringify({ subject, body }),
+    body: {
+      org_name: input.orgName,
+      email: input.email,
+      password: input.password,
+      name: input.name ?? "",
+    },
   });
 }
 
-export function createTicket(subject: string, body: string) {
-  return request<Ticket>("/api/v1/tickets", {
+export function login(input: LoginInput) {
+  return request<Session>("/api/v1/auth/login", {
     method: "POST",
-    body: JSON.stringify({ subject, body, channel: "web" }),
+    body: {
+      email: input.email,
+      password: input.password,
+      org_slug: input.orgSlug ?? null,
+    },
   });
 }
 
-export function listTickets() {
-  return request<Ticket[]>("/api/v1/tickets");
+export function logout() {
+  return request<void>("/api/v1/auth/logout", { method: "POST" });
+}
+
+export function me() {
+  return request<Session>("/api/v1/me");
+}
+
+// --------------------------------------------------------------------------- //
+// tickets
+// --------------------------------------------------------------------------- //
+export function listTickets(params: TicketListParams = {}) {
+  const query = buildQuery({
+    status: params.status,
+    team_id: params.teamId,
+    assignee_id: params.assigneeId,
+    limit: params.limit,
+  });
+  return request<Ticket[]>(`/api/v1/tickets${query}`);
+}
+
+export function createTicket(input: TicketCreateInput) {
+  return request<TicketDetail>("/api/v1/tickets", {
+    method: "POST",
+    body: {
+      subject: input.subject,
+      body: input.body,
+      channel: input.channel ?? "web",
+    },
+  });
+}
+
+export function getTicket(ticketId: string) {
+  return request<TicketDetail>(`/api/v1/tickets/${ticketId}`);
+}
+
+export function patchTicket(ticketId: string, patch: TicketPatch) {
+  return request<TicketDetail>(`/api/v1/tickets/${ticketId}`, {
+    method: "PATCH",
+    body: patch,
+  });
+}
+
+export function addMessage(ticketId: string, input: MessageCreateInput) {
+  return request<Message>(`/api/v1/tickets/${ticketId}/messages`, {
+    method: "POST",
+    body: {
+      body: input.body,
+      is_internal: input.is_internal ?? false,
+    },
+  });
+}
+
+// --------------------------------------------------------------------------- //
+// reference data
+// --------------------------------------------------------------------------- //
+export function listTeams() {
+  return request<Team[]>("/api/v1/teams");
 }
 
 export function getHealth() {

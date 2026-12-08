@@ -1,28 +1,68 @@
-import { TicketIntake } from "@/components/ticket-intake";
+"use client";
+
+import { useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+
+import { Inbox } from "@/components/inbox";
+import { useAuth } from "@/lib/auth-context";
+import { buttonGhost, buttonPrimary } from "@/lib/classes";
 
 export default function Home() {
+  const { status, error, refresh } = useAuth();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (status === "unauthenticated") {
+      router.replace("/login");
+    }
+  }, [status, router]);
+
+  if (status === "authenticated") {
+    return <Inbox />;
+  }
+
   return (
-    <main className="mx-auto max-w-5xl px-6 py-14">
-      <header className="mb-10">
-        <p className="mb-2 text-xs font-medium tracking-[0.2em] text-primary uppercase">
-          TriageDesk
-        </p>
-        <h1 className="mb-3 text-3xl font-semibold tracking-tight">
-          AI first-line support desk
-        </h1>
-        <p className="max-w-2xl text-sm text-ink-soft">
-          Routes each ticket to the right team with a calibrated confidence score,
-          answers from your knowledge base with citations, and escalates only what
-          it cannot solve.
-        </p>
-      </header>
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6 py-16">
+      <p className="mb-2 text-xs font-medium tracking-[0.2em] text-primary uppercase">
+        TriageDesk
+      </p>
 
-      <TicketIntake />
-
-      <footer className="mt-12 text-xs text-ink-soft">
-        Week 0 scaffold — routing spike live. Auth, Postgres, and KB admin land in
-        Weeks 1–2.
-      </footer>
+      {status === "error" ? (
+        <>
+          <h1 className="mb-3 text-2xl font-semibold tracking-tight">
+            The API is unreachable
+          </h1>
+          <p role="alert" className="mb-6 text-sm text-ink-soft">
+            {error ?? "Could not check your session."}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              className={buttonPrimary}
+              onClick={() => void refresh()}
+            >
+              Retry
+            </button>
+            <Link href="/login" className={buttonGhost}>
+              Go to sign in
+            </Link>
+          </div>
+        </>
+      ) : (
+        <>
+          <h1 className="mb-3 text-2xl font-semibold tracking-tight">
+            {status === "loading"
+              ? "Loading your workspace"
+              : "Redirecting to sign in"}
+          </h1>
+          <p className="text-sm text-ink-soft" role="status" aria-live="polite">
+            {status === "loading"
+              ? "Checking your session…"
+              : "You need a session to open the inbox."}
+          </p>
+        </>
+      )}
     </main>
   );
 }
