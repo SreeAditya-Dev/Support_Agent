@@ -58,7 +58,7 @@ Main risk: scope creep into “build Zendesk”. The MVP cut list in §14 is man
 | If still not solved, escalate to human | Confidence + groundedness gates → human queue with handoff summary |
 | Use local Gemma/Llama to cut cost | **Model ladder**: $0 cache → decision model → retrieval/rerank → Haiku 5.5 → human; local model only when it wins on cost/latency/privacy |
 | mBERT tech classifier | Use as an **experiment/baseline**, not the default. Modern embeddings + Decision 1 first; fine-tune only with labeled data |
-| Open source for any company | Multi-tenant from day 1, Docker Compose, Apache-2.0, no SaaS billing |
+| Open source for any company | Multi-tenant from day 1, **Neon Postgres** (self-host Compose profile), Apache-2.0, no SaaS billing |
 
 ### 1.4 Non-goals (MVP)
 
@@ -94,19 +94,20 @@ Main risk: scope creep into “build Zendesk”. The MVP cut list in §14 is man
 | Area | Target |
 |---|---|
 | Latency | Routing p95 < 500 ms; retrieval p95 < 200 ms; first AI draft p95 < 5 s |
-| Throughput | 50k tickets/month per instance; 1M KB chunks; 100 tenants on one Postgres |
+| Throughput | 50k tickets/month per instance; 1M KB chunks (needs paid Neon; ~6 GB of vectors + HNSW overhead); 100 tenants on one Postgres |
 | Availability | 99.5% for self-hosted reference deployment; graceful degradation to human queue if LLM is down |
 | Cost | < $0.01 per ticket at 50k tickets/month (modeled; verify with ledger) |
 | Security | Tenant isolation via Postgres RLS; PII redaction; audit log; no secrets in repo |
-| Privacy | PII redaction before every model call; Anthropic API (no training on API data by default — verify terms), NVIDIA NIM self-hosted or licensed for production embeddings, Google Decisions API for routing |
-| Reliability | RPO 24 h, RTO 4 h; daily DB backups; idempotent ingestion |
+| Privacy | PII redaction before every model call; Anthropic API (no training on API data by default — verify terms), NVIDIA NIM self-hosted or licensed for production embeddings, Google Decisions API for routing, **Neon Postgres** for tenant data (region-pinned; SOC 2 / ISO 27001) |
+| Reliability | RPO ≤ 1 h via Neon point-in-time restore (6 h window on Free, 7–30 days on paid), RTO 4 h; nightly logical dump for provider portability; idempotent ingestion |
 | Maintainability | One-command demo; migrations; typed API; CI with tests + eval smoke |
 
 ### 2.3 Constraints
 
 - Solo developer, part-time, ~8 weeks at 10–15 h/week.
 - Free/developer API tiers for development with **synthetic** data only.
-- Docker Compose must be the primary deployment path.
+- **Default database: Neon Postgres** (managed, pooled connection, pgvector). Docker Compose runs the app; a fully self-hosted Compose profile (Postgres + Redis + MinIO) covers offline/air-gapped installs.
+- Neon Free (1 GB storage, 100 CU-hours/month) is for demo/eval; production sizing assumes a paid Neon plan or the self-host profile.
 - Provider-agnostic core: Decision 1 + Haiku 5.5 + Nemotron embeddings default, OpenAI-compatible local fallback.
 
 ---
@@ -121,7 +122,7 @@ flowchart LR
   A[Support Agent] --> W
   W -->|same origin via Caddy| API[FastAPI API]
 
-  API --> DB[(Postgres 17 + pgvector)]
+  API --> DB[(Neon Postgres<br/>+ pgvector)]
   API --> R[(Redis: queue, cache, rate limit)]
   API --> S3[(MinIO / S3: attachments, raw docs)]
   API --> G[Model Gateway]
@@ -329,7 +330,7 @@ Notes from the docs that matter:
 | `team.confidence ≥ 0.70` and top-2 margin ≥ 0.15 | Auto-route to team |
 | `0.50–0.70` | Route to team but flag “needs review” |
 | `< 0.50`, `in_scope < 0.8`, or tie | Human triage queue |
-| API error/timeout | Local classifier if available; else human queue |
+| API error/timeout | `claude-haiku-5-5` structured classifier; else local classifier; else human queue |
 | High churn risk or VIP tier | Route + notify senior agent regardless of confidence |
 
 Measure: routing accuracy, macro-F1, low-confidence rate, misroute rate, p95 latency, cost per 1k tickets. Tune thresholds on the golden set, not vibes.
@@ -345,14 +346,14 @@ Measure: routing accuracy, macro-F1, low-confidence rate, misroute rate, p95 lat
 3. **Clean:** strip nav/boilerplate; keep code blocks; normalize whitespace.
 4. **Chunk:** 500–800 tokens by heading-aware splitter, 10–15% overlap; preserve `section_path`.
 5. **Metadata:** `org_id`, product, version, locale, source_url, updated_at, acl, content_hash.
-6. **Embed:** `gemini-embedding-2`, `output_dimensionality=1536`; batch where possible (50% cheaper).
+6. **Embed:** `nvidia/nemotron-3.5-embed-8b` via NIM with `input_type=passage` and `dimensions=1536` (native 4,096, truncated); batch backfills during off-peak windows on the free developer tier.
 7. **Store:** `kb_chunks(embedding vector(1536), tsv tsvector, ...)`; HNSW index (`vector_cosine_ops`, `m=16`, `ef_construction=64`); GIN on `tsv`.
 8. **Versioning:** re-index on content hash change; keep old version until new one is ready; never leave a half-ingested document searchable.
 
 ### 6.2 Retrieval
 
 - Query = subject + body + last 1–2 messages + product/version metadata.
-- Optional query rewrite with Flash-Lite (P1) — only if eval shows it helps.
+- Optional query rewrite with `claude-haiku-5-5` (P1) — only if eval shows it helps.
 - **Hybrid:** vector top 30 + Postgres full-text top 30 → Reciprocal Rank Fusion (`k=60`) → top 20.
 - **Rerank:** local multilingual cross-encoder (`BAAI/bge-reranker-v2-m3` or `jina-reranker-v2-base-multilingual`) over top 20 → top 6. CPU is fine for 20 docs; run in the worker or a small ONNX service.
 - **Filters:** `org_id`, product, version range, locale, published, ACL. Apply before ranking — never leak another tenant’s chunks.
@@ -372,7 +373,7 @@ You are a support assistant. Answer ONLY from the provided context.
 Return JSON: {answer, citations[], confidence, needs_human}
 ```
 
-Use `gemini-3.5-flash-lite` with temperature ~0.2. Stream to the agent UI via SSE; the requester sees the answer only after the agent accepts it in MVP (configurable later).
+Use `claude-haiku-5-5` with temperature ~0.2 and Anthropic prompt caching for the static prompt; stream to the agent UI via SSE. The requester sees the answer only after the agent accepts it in MVP (configurable later).
 
 ### 6.4 Groundedness gate
 
@@ -399,7 +400,7 @@ Why the extra check: “payment failed” and “payment refunded” are lexical
 
 - **Exact cache:** hash of normalized question + product/version → cached answer (public KB only, TTL 7–30 days).
 - **Semantic cache:** only for public FAQ with cosine ≥ 0.97 and identical product/version; otherwise skip. False cache hits are worse than a cheap model call.
-- **Prompt/context caching:** use Gemini context caching for the static system prompt + policy docs on Flash-Lite/Flash; not available on Decision 1.
+- **Prompt caching:** use Anthropic prompt caching for the static system prompt + policy docs on `claude-haiku-5-5` (cache reads $0.01/MTok); Decision 1 has no caching.
 - **Never cache** account-specific or PII-containing answers.
 
 ### 6.7 Feedback loop
@@ -413,7 +414,7 @@ Why the extra check: “payment failed” and “payment refunded” are lexical
 
 ## 7. Data model
 
-Multi-tenant from day 1. Every table has `org_id`; Postgres RLS enforced with `SET LOCAL app.org_id`.
+Multi-tenant from day 1. Every table has `org_id`; Postgres RLS is enforced with `SET LOCAL app.org_id` **inside each transaction**. Neon's pooler (PgBouncer, transaction mode) does not preserve plain `SET` session state — keep RLS-scoped queries in one transaction, and use the **direct** (non-`-pooler`) connection string for Alembic migrations, `CREATE INDEX CONCURRENTLY`, and `pg_dump`.
 
 | Table | Key columns |
 |---|---|
@@ -500,17 +501,17 @@ Conventions: idempotency key on ticket creation; cursor pagination; RFC 7807 pro
 | Layer | Choice | Why |
 |---|---|---|
 | API | Python 3.12, FastAPI, Pydantic v2 | ML ecosystem; async; typed OpenAPI |
-| DB | Postgres 17 + pgvector + `pg_trgm` | Relational + vectors + FTS in one store; fewer services |
-| ORM/migrations | SQLAlchemy 2.0 async + Alembic | Standard, testable |
+| DB | **Neon Postgres** (Lakebase, PG 17) + pgvector + `pg_trgm`; self-host Postgres profile | Managed, branchable, scale-to-zero; one store for relational + vectors + FTS |
+| ORM/migrations | SQLAlchemy 2.0 async + psycopg 3 + Alembic | Standard, testable; pooled URL at runtime, direct URL for migrations |
 | Queue | Redis 7 + Arq | Lightweight async worker; easier than Celery |
 | Storage | MinIO (S3-compatible) | Attachments/raw docs; works self-hosted |
-| LLM | `google-genai` SDK + provider adapters | Official SDK; Gemini Decision + Embedding + Flash |
+| LLM | Anthropic SDK + `google-genai` (Decisions) + OpenAI-compatible NIM adapter | One adapter per capability: decide, embed, generate |
 | Reranker | `sentence-transformers` / ONNX local model | No per-call cost; multilingual |
 | Web | Next.js 15 (App Router), TypeScript, Tailwind v4, shadcn/ui, TanStack Query, Recharts | Fast UI; resume-standard |
 | Auth | FastAPI JWT in httpOnly cookie + RBAC | Simple, self-hostable; no third-party auth dependency |
 | Proxy | Caddy | Same-origin web+API, automatic TLS in prod |
 | Observability | structlog + OpenTelemetry; Langfuse optional profile | Traces + cost visibility |
-| Tests | pytest, testcontainers, Playwright, k6 | Unit/integration/e2e/load |
+| Tests | pytest, testcontainers (local), Neon branch (CI), Playwright, k6 | Unit/integration/e2e/load; branch-per-PR parity |
 | CI | GitHub Actions | Lint, typecheck, tests, eval smoke, Docker build, GHCR |
 | License | Apache-2.0 | Permissive; patent grant; company-friendly |
 
@@ -538,7 +539,8 @@ triagedesk/
 │  ├─ run_eval.py
 │  └─ reports/
 ├─ infra/
-│  ├─ docker-compose.yml
+│  ├─ docker-compose.yml      # app services; Neon via DATABASE_URL
+│  ├─ compose.selfhost.yml    # Postgres + Redis + MinIO profile
 │  ├─ Caddyfile
 │  └─ migrations/
 ├─ docs/
@@ -552,7 +554,7 @@ triagedesk/
 ### 9.3 Testing and CI
 
 - **Unit:** chunking, thresholds, citation validation, cost math.
-- **Integration:** Postgres + pgvector via testcontainers; RLS cross-tenant tests; ingestion → retrieval → answer with a fake provider.
+- **Integration:** Postgres + pgvector via testcontainers locally; in CI the same suite runs against a throwaway **Neon branch** (branch-per-PR) when `NEON_DATABASE_URL` is set; RLS cross-tenant tests; ingestion → retrieval → answer with a fake provider.
 - **E2E:** Playwright: create ticket → route → suggestion → accept → analytics.
 - **Eval smoke:** 50 golden cases on every PR; full 300–500 nightly.
 - **Load:** k6 50 RPS on ticket list + retrieval; verify p95.
@@ -564,20 +566,22 @@ CI pipeline: `ruff` → `mypy` → `pytest` → `eval-smoke` → `docker build` 
 
 ## 10. Cost model
 
-Assumptions: 50,000 tickets/month; avg ticket 350 tokens; routing input 600 tokens; AI-answered input 5k tokens + 400 output; hard-case input 8k + 600 output; 40% KB-deflected, 45% Flash-Lite, 5% Flash, 10% escalated with summary.
+Assumptions: 50,000 tickets/month; avg ticket 350 tokens; routing input 600 tokens; AI-answered input 5k tokens + 400 output; hard-case input 8k + 600 output; 40% KB-deflected, 45% Haiku 5.5 standard, 5% Haiku 5.5 high-effort, 10% escalated with summary. Claude token counts include a **1.3× tokenizer buffer** (§4.3).
 
 | Stage | Volume | Tokens | Model | Monthly cost |
 |---|---:|---|---|---:|
-| Routing | 50k | 30M in | decision-1 @ $0.10/M | **$3.00** |
-| Ingest embeddings | 50k | 17.5M in | embedding-2 @ $0.20/M | **$3.50** |
-| Query embeddings | 50k | 4M in | embedding-2 @ $0.20/M | **$0.80** |
-| AI answers | 22.5k | 112.5M in + 9M out | flash-lite $0.30/$2.50 | **$56.25** |
-| Hard cases | 2.5k | 20M in + 1.5M out | flash $0.75/$3.75 | **$20.63** |
-| Escalation summaries | 5k | 25M in + 1.5M out | flash-lite | **$11.25** |
+| Routing | 50k | 30M in | `gemini-decision-1` @ $0.10/M | **$3.00** |
+| Ingest embeddings | 50k | 17.5M in | Nemotron 3.5 Embed (NIM dev tier) | **$0.00** |
+| Query embeddings | 50k | 4M in | Nemotron 3.5 Embed (NIM dev tier) | **$0.00** |
+| AI answers | 22.5k | 146.3M in + 11.7M out | Haiku 5.5 $0.10/$0.50 | **$20.48** |
+| Hard cases | 2.5k | 26M in + 1.95M out | Haiku 5.5 $0.10/$0.50 | **$3.58** |
+| Escalation summaries | 5k | 32.5M in + 1.95M out | Haiku 5.5 $0.10/$0.50 | **$4.23** |
 | Local reranker | 50k | — | self-hosted | **$0** |
-| **Total** | | | | **≈ $95.43/mo** |
+| **Total** | | | | **≈ $31.29/mo** |
 
-≈ **$0.0019 per ticket** at this volume (modeled).
+≈ **$0.00063 per ticket** at this volume (modeled). Embeddings are $0 only on the free NIM developer tier; a paid NIM endpoint or a small GPU box adds a fixed monthly cost, still far below per-token generation.
+
+Infra is separate: Neon Free is $0 for the demo; a production Launch plan is ~$15–22/month for a small database (compute $0.106/CU-hour, storage $0.35/GB-month). Self-host Postgres costs $0 in infra but adds ops time.
 
 Naive baseline — send every ticket to `gemini-4-carbon` with a 6k-token prompt and 500-token answer:
 
@@ -587,24 +591,25 @@ Naive baseline — send every ticket to `gemini-4-carbon` with a 6k-token prompt
 = $1,700 / month
 ```
 
-**Modeled reduction: ~94%** ($95 vs $1,700). Against an all-Flash-Lite pipeline (~$132/mo), the cascade is ~28% cheaper and handles hard cases better.
+**Modeled reduction: ~98%** ($31 vs $1,700). Against an all-Haiku 5.5 pipeline with no cascade (~$55/mo), the cascade is ~43% cheaper and handles hard cases better.
 
 Business case (clearly labeled as an assumption):
 
 | Scenario | Human-handled | Human cost @ $5/ticket | AI cost | Total |
 |---|---:|---:|---:|---:|
 | All human | 50,000 | $250,000 | $0 | $250,000 |
-| 45% deflection | 27,500 | $137,500 | ~$95 | **$137,595** |
+| 45% deflection | 27,500 | $137,500 | ~$31 | **$137,531** |
 
 Modeled savings: **~$112k/month**, or ~45% of support labor. At 30% deflection: ~$75k; at 60%: ~$150k. Verify with real deflection and cost data before putting numbers on a resume.
 
 Cost levers:
 - Decision model for routing instead of a generative model (biggest single win).
-- Batch embeddings (50% off) for backfills.
-- Context caching for static prompts/policies on Flash-Lite/Flash.
+- Off-peak embedding backfills on the NIM developer tier; self-host the embedder when volume justifies it.
+- Anthropic prompt caching for static prompts/policies (cache reads $0.01/MTok).
 - Semantic cache only for public FAQ; don’t risk wrong answers.
 - Per-org budget + hard cap; alert at 80%.
-- Model ladder with confidence gates; never call Flash/Carbon by default.
+- Model ladder with confidence gates; never call a frontier model by default.
+- Neon scale-to-zero for non-prod projects; paid compute only when latency/storage demand it.
 
 ---
 
@@ -648,7 +653,7 @@ Sources: synthetic tickets generated from KB articles, hand-written edge cases, 
 |---|---|---|
 | Routing | keyword → Decision 1 → SetFit → DistilmBERT | What accuracy do we gain per $ and ms? |
 | Retrieval | vector-only → BM25-only → hybrid → hybrid+rerank | Is rerank worth the latency? |
-| Answer | Flash-Lite → Flash → Hydrogen; with/without gate | Quality vs cost vs refusal rate |
+| Answer | Haiku 5.5 standard → Haiku 5.5 high-effort; with/without gate | Quality vs cost vs refusal rate |
 | Dedupe | similarity only → similarity + Decision check | False-positive reduction |
 | Language | English vs Hinglish vs Spanish | Does multilingual hold up? |
 
@@ -673,7 +678,7 @@ Store reports in `evals/reports/` and publish the latest in `docs/benchmarks.md`
 | Malicious attachments | MIME allowlist, size limits, antivirus scan (ClamAV optional), never execute |
 | Cost abuse | Per-org budgets, rate limits, max tokens, model allowlist, alerting |
 | Secrets | `.env` only; `.env.example`; no keys in repo; GitHub secret scanning |
-| Model data usage | **Paid Gemini tier for real data**; free tier only for synthetic demo data |
+| Model/DB data usage | **Paid tiers for real data** (Gemini, Anthropic, NVIDIA, Neon); free tiers only for synthetic demo data. Neon is region-pinned, SOC 2 / ISO 27001; HIPAA requires Scale. Review each vendor's DPA and retention terms before production. |
 | GDPR requests | Export/delete by org/user; documented retention; audit log |
 | Dependency risk | Lockfiles, Dependabot, `pip-audit`/`npm audit`, SBOM |
 
@@ -684,13 +689,14 @@ MVP stance: **advice-only**. No refunds, password resets, or account changes exe
 ## 13. Open-source packaging
 
 - **README first:** problem, 30-second GIF, feature list, architecture diagram, benchmark table, one-command demo, roadmap, contributing.
-- **One command:** `docker compose up` → seeded demo tenant with a fake SaaS (“Acme Cloud”), ~30 KB articles, ~200 historical tickets, 3 users (admin/agent/requester).
-- **No secrets required for demo:** fake provider mode works without an API key; real mode needs `GEMINI_API_KEY`.
+- **One command:** `docker compose --profile selfhost up` → seeded demo tenant with a fake SaaS (“Acme Cloud”), ~30 KB articles, ~200 historical tickets, 3 users (admin/agent/requester). No Neon account needed for the demo.
+- **Neon path:** set `DATABASE_URL` to the pooled Neon string, then `alembic upgrade head && python scripts/seed_demo.py`; this is the recommended production setup.
+- **No secrets required for demo:** fake provider mode works without API keys; real mode needs `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, and `DATABASE_URL`.
 - **Docs:** `docs/architecture.md`, `docs/adr/`, `docs/benchmarks.md`, `docs/deploy.md`.
 - **Community files:** `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue templates, “good first issue” labels.
 - **License:** Apache-2.0.
 - **Release:** v0.1.0 with GHCR images, changelog, 2–3 minute demo video.
-- **Launch:** Show HN, r/selfhosted, r/SaaS, LinkedIn, dev.to blog post: “How I cut AI support cost 94% with a model ladder”.
+- **Launch:** Show HN, r/selfhosted, r/SaaS, LinkedIn, dev.to blog post: “How I cut AI support cost 98% with a model ladder”.
 
 Avoid: SaaS billing, seat management, enterprise SSO in v0.1. Self-host first; hosted demo second.
 
@@ -700,7 +706,7 @@ Avoid: SaaS billing, seat management, enterprise SSO in v0.1. Self-host first; h
 
 | Week | Deliverable | Acceptance criteria |
 |---|---|---|
-| 0 | Repo, ADRs, Docker Compose, CI, seed script | `docker compose up` shows login + empty inbox; CI green |
+| 0 | Repo, ADRs, Compose profiles, Neon project + branch, CI, seed script | `docker compose --profile selfhost up` shows login + empty inbox; the `DATABASE_URL` path migrates + seeds; CI green |
 | 1 | Auth, orgs, RBAC, tickets CRUD, messages, teams | Two orgs isolated; requester can create and view own tickets |
 | 2 | KB ingestion + chunking + embeddings + hybrid retrieval + admin UI | Upload PDF/MD/URL; search returns relevant chunks with filters |
 | 3 | Routing with Decision 1 + thresholds + routing analytics | 50 test tickets routed; low-confidence goes to review; cost logged |
@@ -718,10 +724,11 @@ Avoid: SaaS billing, seat management, enterprise SSO in v0.1. Self-host first; h
 
 ### 15.1 Resume bullets (fill brackets with measured values)
 
-- Built **TriageDesk**, an open-source AI support platform (FastAPI, Next.js, Postgres/pgvector, Gemini) that auto-resolves **[X]%** of a **500-ticket** golden set with citation-grounded answers and escalates low-confidence cases.
-- Designed a **cost-aware model cascade** using `gemini-decision-1` for zero-output-token routing; modeled **~94% lower LLM spend** vs. naive frontier-model RAG (**$95 vs $1,700 per 50k tickets**) at **[Y]%** routing accuracy.
+- Built **TriageDesk**, an open-source AI support platform (FastAPI, Next.js, Neon Postgres/pgvector, Gemini Decisions + Claude Haiku) that auto-resolves **[X]%** of a **500-ticket** golden set with citation-grounded answers and escalates low-confidence cases.
+- Designed a **cost-aware model cascade** using `gemini-decision-1` for zero-output-token routing; modeled **~98% lower LLM spend** vs. naive frontier-model RAG (**$31 vs $1,700 per 50k tickets**) at **[Y]%** routing accuracy.
 - Implemented hybrid retrieval (**pgvector + BM25 + multilingual reranker**) and a groundedness gate; reduced hallucinated answers to **[Z]%** on a **300-case** eval set.
-- Shipped a multi-tenant, self-hosted stack with **Postgres RLS, PII redaction, Docker Compose, and CI eval gates**; Apache-2.0.
+- Shipped a multi-tenant, self-hostable stack with **Neon Postgres + pgvector, RLS, PII redaction, Docker Compose, and CI eval gates**; Apache-2.0.
+- Ran integration and migration tests on **ephemeral Neon branches** (branch-per-PR), with PITR and scale-to-zero; kept a self-host Postgres profile for air-gapped installs.
 - Benchmarked zero-shot `gemini-decision-1` vs. **SetFit/DistilmBERT** routing; chose the winner on accuracy/latency/cost and documented the trade-off in ADRs.
 
 ### 15.2 Demo script (2–3 minutes)
@@ -736,7 +743,7 @@ Avoid: SaaS billing, seat management, enterprise SSO in v0.1. Self-host first; h
 ### 15.3 Interview talking points
 
 - Why not microservices? (operational cost, team size, scale)
-- Why Postgres over a dedicated vector DB? (one store, transactions, RLS, hybrid search; revisit at 10M+ chunks)
+- Why Postgres over a dedicated vector DB? (one store, transactions, RLS, hybrid search; Neon adds branching, PITR, and scale-to-zero; revisit at 10M+ chunks)
 - Why Decision 1 instead of a chat model for routing? (calibrated confidence, zero output tokens, parallel questions, cheap)
 - How do you prevent hallucination? (retrieval filters, strict prompt, citation validation, groundedness gate, refusal, human approval)
 - How do you know it works? (golden set, metrics, CI gates, experiment matrix)
@@ -753,12 +760,14 @@ Avoid: SaaS billing, seat management, enterprise SSO in v0.1. Self-host first; h
 | Hallucinated resolutions | Medium | High | Citations, groundedness gate, refusal, human accept |
 | Duplicate false positives | Medium | Medium | Decision verification; show related, never auto-close |
 | Eval set bias / too small | Medium | High | Stratify; synthetic + hand-written + adversarial; grow from feedback |
-| Gemini pricing/model change | Medium | Medium | Provider abstraction; pin IDs; budget alerts; local fallback |
+| Vendor pricing/model change (Gemini, Anthropic, NVIDIA) | Medium | Medium | Provider abstraction; pin IDs; budget alerts; local fallback |
 | Free-tier data policy mistake | Medium | High | Paid tier for real data; synthetic demo only |
 | Solo-dev burnout | Medium | High | 8-week plan; cut list; ship v0.1 before polish |
 | Low open-source traction | Medium | Low | README/demo/blog; launch where self-hosters are |
 | Reranker latency on CPU | Low | Medium | Top-20 only; ONNX; cache; optional GPU |
 | Postgres vector memory at scale | Low | Medium | HNSW tuning; partial indexes; shard by org later |
+| Neon free-tier limits (1 GB storage, 100 CU-hours, 5 GB egress) | Medium | Medium | Demo/eval only on Free; monitor usage; upgrade to Launch (~$15–22/mo) or run the self-host profile |
+| Managed DB dependency / cold starts | Low | Medium | Scale-to-zero resumes in a few hundred ms; disable it on Launch for latency-critical prod; `pg_dump` portability |
 
 ---
 
@@ -767,10 +776,10 @@ Avoid: SaaS billing, seat management, enterprise SSO in v0.1. Self-host first; h
 Defaults are set; change only if you have a strong reason.
 
 1. **Name:** TriageDesk (default) vs FirstLine vs Resolvr. Check trademark/domain before launch.
-2. **Stack:** FastAPI + Next.js + Postgres/pgvector (default). If you are stronger in Node, we can swap the API to NestJS/Fastify, but the ML/eval ecosystem is better in Python.
+2. **Stack:** FastAPI + Next.js + Neon Postgres/pgvector (default); self-host Postgres profile. If you are stronger in Node, we can swap the API to NestJS/Fastify, but the ML/eval ecosystem is better in Python.
 3. **Timeline:** 8 weeks part-time (default) vs 4-week sprint. The 4-week version must cut the classifier, email ingestion, and Langfuse.
-4. **Deployment:** Docker Compose self-host (default) + optional Fly.io demo.
-5. **Data:** synthetic demo only for v0.1 (default). Real customer data requires paid Gemini tier and a privacy review.
+4. **Deployment:** Docker Compose for the app + **Neon Postgres** (default managed DB) + self-host Compose profile for air-gapped installs; optional Fly.io demo.
+5. **Data:** synthetic demo only for v0.1 (default). Real customer data requires paid tiers (Gemini, Anthropic, NVIDIA, Neon) and a privacy review.
 
 ### Next 3 actions
 
@@ -785,12 +794,13 @@ Defaults are set; change only if you have a strong reason.
 | # | Decision | Alternatives | Why |
 |---|---|---|---|
 | 0001 | Modular monolith (API + worker) | Microservices | Solo dev; low ops; split later if needed |
-| 0002 | Postgres + pgvector for relational + vectors + FTS | Qdrant/Weaviate + Postgres | One store; transactions; RLS; hybrid search is enough |
+| 0002 | **Neon Postgres** + pgvector for relational + vectors + FTS | Qdrant/Weaviate + Postgres; self-host Postgres | One store; transactions; RLS; hybrid search; managed branching/PITR/scale-to-zero |
 | 0003 | Decision model for routing, generative model for answers | One LLM for everything | Calibrated confidence + zero output tokens + cost |
 | 0004 | Provider abstraction, Gemini default | Hardcode Gemini | Local/air-gapped fallback; pricing changes |
 | 0005 | Multi-tenant + RLS from day 1 | Single-tenant, add later | Open-source “any company” requirement; retrofitting is painful |
 | 0006 | Next.js + FastAPI | Single full-stack framework | Python ML/eval ecosystem; typed API boundary |
 | 0007 | Apache-2.0 | MIT, AGPL | Patent grant; company-friendly; permissive |
+| 0008 | Neon as the default managed Postgres; self-host Compose profile retained | RDS/Supabase; Postgres container only | Open-source self-host must stay possible; Neon gives a pooler, branching, PITR, and a $0 dev tier |
 
 ## Appendix B — Demo seed data
 
@@ -806,7 +816,11 @@ Defaults are set; change only if you have a strong reason.
 - Gemini models list: <https://ai.google.dev/gemini-api/docs/models>
 - Decisions API: <https://ai.google.dev/gemini-api/docs/decisions-api>
 - Gemini pricing: <https://ai.google.dev/gemini-api/docs/pricing>
-- Gemini Embedding 2: <https://ai.google.dev/gemini-api/docs/models/gemini-embedding-2>
+- NVIDIA Nemotron 3.5 Embed 8B: <https://build.nvidia.com/nvidia/nemotron-3.5-embed-8b>
+- Anthropic Claude Haiku 5.5: <https://docs.anthropic.com/en/docs/about-claude/models>
+- Neon pgvector: <https://neon.com/docs/extensions/pgvector>
+- Neon connection pooling: <https://neon.com/docs/connect/connection-pooling>
+- Neon pricing: <https://neon.com/pricing>
 - pgvector: <https://github.com/pgvector/pgvector>
 - FastAPI: <https://fastapi.tiangolo.com/>
 - Next.js: <https://nextjs.org/docs>
