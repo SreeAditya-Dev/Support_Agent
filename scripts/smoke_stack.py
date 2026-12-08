@@ -1,7 +1,25 @@
 """One-command full-stack smoke test.
 
-Boots the API (:8000) and the built web app (:3000), asserts the wiring, then
-frees both ports. Requires `npm run build` in `frontend/` at least once.
+Boots the API (:8000) and the built web app (:3000), then proves the Week 1
+wiring end to end: CORS, cookie authentication, routing preview, and persisted
+tickets.
+
+Every ticket / route / KB endpoint now requires a session (httpOnly
+`td_session` cookie or a Bearer token), so this run **creates a throwaway
+organization** in the database configured by `.env`:
+
+    org   "Smoke Stack <epoch>"
+    owner "smoke-stack+<epoch>@triagedesk.test"
+
+Like `backend/scripts/smoke.py`, that row persists. Delete it afterwards if you
+care:
+
+    DELETE FROM organizations WHERE slug LIKE 'smoke-stack-%';
+
+The script force-kills whatever listens on :3000/:8000 before and after the run,
+so do not run it while other servers on those ports matter. It expects
+`backend/.venv` and runs `npm run start`, so `npm run build` in `frontend/` must
+be current.
 
 Run from the repo root:
 
@@ -14,6 +32,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -26,6 +45,8 @@ VENV_PY = BACKEND_DIR / ".venv" / "Scripts" / "python.exe"
 BACKEND = "http://127.0.0.1:8000"
 FRONTEND = "http://127.0.0.1:3000"
 WEB_ORIGIN = "http://localhost:3000"
+
+PASSWORD = "smoke-stack-password"
 
 
 def pids_on(port: int) -> list[int]:
@@ -59,6 +80,14 @@ def wait_for(url: str, timeout: float) -> bool:
             pass
         time.sleep(0.5)
     return False
+
+
+def payload(response: httpx.Response) -> dict:
+    try:
+        body = response.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 def main() -> int:
@@ -96,41 +125,118 @@ def main() -> int:
         print("web  :3000 up")
 
         page = httpx.get(f"{FRONTEND}/", timeout=30.0)
-        preflight = httpx.request(
-            "OPTIONS",
-            f"{BACKEND}/api/v1/route/preview",
-            headers={
-                "Origin": WEB_ORIGIN,
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type",
-            },
-            timeout=15.0,
-        )
-        routed = httpx.post(
-            f"{BACKEND}/api/v1/route/preview",
-            headers={"Origin": WEB_ORIGIN},
-            json={"subject": "Charged twice", "body": "Two charges on my invoice"},
-            timeout=15.0,
-        ).json()
+        login_page = httpx.get(f"{FRONTEND}/login", timeout=30.0)
+
+        stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+
+        # Cookie jar persists between calls, which is exactly what the browser does.
+        with httpx.Client(base_url=BACKEND, timeout=60.0) as client:
+            preflight = client.request(
+                "OPTIONS",
+                "/api/v1/route/preview",
+                headers={
+                    "Origin": WEB_ORIGIN,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+
+            registered = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "org_name": f"Smoke Stack {stamp}",
+                    "email": f"smoke-stack+{stamp}@triagedesk.test",
+                    "password": PASSWORD,
+                    "name": "Smoke Stack Owner",
+                },
+            )
+            print("POST /api/v1/auth/register  ->", registered.status_code)
+            if registered.status_code != 201:
+                print(registered.text)
+                return 1
+
+            me = client.get("/api/v1/me")
+            me_body = payload(me)
+            print(
+                "GET  /api/v1/me             ->",
+                me.status_code,
+                {
+                    "email": me_body.get("user", {}).get("email"),
+                    "role": me_body.get("user", {}).get("role"),
+                    "org": me_body.get("org", {}).get("slug"),
+                },
+            )
+
+            routed = client.post(
+                "/api/v1/route/preview",
+                headers={"Origin": WEB_ORIGIN},
+                json={"subject": "Charged twice", "body": "Two charges on my invoice"},
+            )
+            routed_body = payload(routed)
+            print("POST /api/v1/route/preview  ->", routed.status_code, routed_body.get("team"))
+
+            created = client.post(
+                "/api/v1/tickets",
+                json={
+                    "subject": "Smoke stack ticket",
+                    "body": "Created by scripts/smoke_stack.py through the cookie session.",
+                    "channel": "web",
+                },
+            )
+            created_body = payload(created)
+            print(
+                "POST /api/v1/tickets        ->",
+                created.status_code,
+                created_body.get("status"),
+            )
+
+            listing = client.get("/api/v1/tickets")
+            listed = listing.json() if listing.status_code == 200 else []
+            listed_ids = {row.get("id") for row in listed if isinstance(row, dict)}
+            print(
+                "GET  /api/v1/tickets        ->",
+                listing.status_code,
+                f"{len(listed)} ticket(s)",
+            )
+
+            logged_out = client.post("/api/v1/auth/logout")
+            after_logout = client.get("/api/v1/me")
+            print(
+                "POST /auth/logout, GET /me  ->",
+                logged_out.status_code,
+                after_logout.status_code,
+            )
 
         checks = {
             "page renders": page.status_code == 200 and "TriageDesk" in page.text,
-            "intake form present": "New ticket" in page.text,
-            "api url baked into bundle": "localhost:8000" in page.text
-            or any(
+            "login page renders": login_page.status_code == 200
+            and "Create organization" in login_page.text,
+            "api url baked into bundle": any(
                 "localhost:8000" in chunk.read_text(encoding="utf-8", errors="ignore")
                 for chunk in (FRONTEND_DIR / ".next" / "static" / "chunks" / "app").glob("page-*.js")
             ),
             "CORS allows web origin": preflight.headers.get("access-control-allow-origin")
             == WEB_ORIGIN,
-            "routing returns billing": routed.get("team") == "billing",
+            "register creates a session": registered.status_code == 201
+            and me.status_code == 200
+            and me_body.get("user", {}).get("role") == "owner",
+            "routing returns billing": routed.status_code == 200
+            and routed_body.get("team") == "billing",
+            "ticket created and listed": created.status_code == 201
+            and created_body.get("id") in listed_ids,
+            "logout clears the session": logged_out.status_code == 204
+            and after_logout.status_code == 401,
         }
 
         for label, ok in checks.items():
             print(f"  {'OK  ' if ok else 'FAIL'} {label}")
-        print(f"  routing detail: {routed}")
+        print(f"  routing detail: {routed_body}")
 
         ok = all(checks.values())
+        print(
+            f"  created org smoke-stack-... ({stamp}) - safe to delete "
+            "(DELETE FROM organizations WHERE slug LIKE 'smoke-stack-%';)"
+        )
         print("STACK_OK" if ok else "STACK_FAIL")
         return 0 if ok else 1
     finally:
