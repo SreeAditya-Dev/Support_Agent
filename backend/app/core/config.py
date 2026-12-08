@@ -34,11 +34,22 @@ class Settings(BaseSettings):
 
     # ---------- infra ----------
     database_url: str = "postgresql+asyncpg://triagedesk:triagedesk@localhost:5432/triagedesk"
+    # Alembic / DDL only. Falls back to `database_url` with the `-pooler` suffix
+    # stripped from the host (Neon's direct endpoint).
+    database_url_direct: str = ""
+    # Optional override for `RUN_DB_TESTS=1` integration tests; defaults to DATABASE_URL.
+    test_database_url: str = ""
     redis_url: str = "redis://localhost:6379/0"
     s3_endpoint: str = "http://localhost:9000"
     s3_access_key: str = "minioadmin"
     s3_secret_key: str = "minioadmin"
     s3_bucket: str = "triagedesk"
+
+    # ---------- auth ----------
+    session_cookie_name: str = "td_session"
+    access_token_ttl_minutes: int = 60
+    # `None` derives from `app_env`: secure cookies everywhere except development.
+    cookie_secure: bool | None = None
 
     # ---------- provider switches ----------
     decision_provider: Provider = "fake"
@@ -73,6 +84,13 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.app_env == "development"
+
+    @property
+    def secure_cookies(self) -> bool:
+        """Explicit `COOKIE_SECURE` wins; otherwise secure outside development."""
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return not self.is_dev
 
 
 @lru_cache(maxsize=1)

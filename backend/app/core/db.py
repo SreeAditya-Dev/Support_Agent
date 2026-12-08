@@ -62,6 +62,27 @@ def is_pooled_endpoint(url: URL) -> bool:
     return "-pooler" in host or "pgbouncer" in host
 
 
+def direct_url(raw: str) -> URL:
+    """Same connection string, minus the pooler.
+
+    Neon exposes `ep-xxx-pooler.region.aws.neon.tech` (PgBouncer, transaction
+    mode) and `ep-xxx.region.aws.neon.tech` (direct, session mode). Alembic and
+    `CREATE INDEX CONCURRENTLY` need the direct endpoint; runtime prefers the
+    pooler. Stripping the suffix is the documented mapping between the two.
+    """
+    url = normalize_url(raw)
+    host = url.host or ""
+    if "-pooler" in host:
+        url = url.set(host=host.replace("-pooler", ""))
+    return url
+
+
+def migration_url() -> URL:
+    """URL for migrations/DDL: `DATABASE_URL_DIRECT` if set, else derived."""
+    settings = get_settings()
+    return direct_url(settings.database_url_direct or settings.database_url)
+
+
 def build_engine(url: URL) -> AsyncEngine:
     connect_args: dict[str, object] = {"server_settings": {"application_name": "triagedesk"}}
     if is_pooled_endpoint(url):

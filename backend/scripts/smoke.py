@@ -1,19 +1,41 @@
-"""Live smoke test: boot uvicorn, hit the real HTTP surface, shut down."""
+"""Live smoke test: boot uvicorn, hit the real HTTP surface, shut down.
+
+Runs against the database in `.env`, so unlike the pytest suite it *persists*
+what it creates. It registers a throwaway organization (`Smoke Test <epoch>`)
+with its owner, exercises the authenticated flow, then logs out. Delete the org
+afterwards if you care about the row:
+
+    DELETE FROM organizations WHERE slug LIKE 'smoke-test-%';
+
+    cd backend
+    .\\.venv\\Scripts\\python.exe scripts\\smoke.py
+"""
 
 from __future__ import annotations
 
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 
 import httpx
 
 BASE = "http://127.0.0.1:8123"
+PASSWORD = "smoke-test-password"
 
 
 def main() -> int:
     process = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--port", "8123", "--log-level", "warning"],
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app.main:app",
+            "--port",
+            "8123",
+            "--log-level",
+            "warning",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -30,7 +52,10 @@ def main() -> int:
             print("server did not start")
             return 1
 
-        with httpx.Client(base_url=BASE, timeout=30.0) as client:
+        stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+        email = f"smoke+{stamp}@triagedesk.test"
+
+        with httpx.Client(base_url=BASE, timeout=60.0) as client:
             print("GET  /                      ->", client.get("/").json())
             print("GET  /api/v1/health         ->", client.get("/api/v1/health").json())
             print("GET  /api/v1/providers      ->", client.get("/api/v1/providers").json())
@@ -49,6 +74,31 @@ def main() -> int:
                 },
             )
 
+            # ---- auth: register an org (owner) and prove the cookie works ----
+            registered = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "org_name": f"Smoke Test {stamp}",
+                    "email": email,
+                    "password": PASSWORD,
+                    "name": "Smoke Owner",
+                },
+            )
+            print("POST /api/v1/auth/register  ->", registered.status_code)
+            if registered.status_code != 201:
+                print(registered.text)
+                return 1
+            me = client.get("/api/v1/me")
+            print(
+                "GET  /api/v1/me             ->",
+                me.status_code,
+                {
+                    "email": me.json()["user"]["email"],
+                    "role": me.json()["user"]["role"],
+                    "org": me.json()["org"]["slug"],
+                },
+            )
+
             routed = client.post(
                 "/api/v1/route/preview",
                 json={
@@ -56,7 +106,7 @@ def main() -> int:
                     "body": "I was charged twice for the same invoice, I want a refund",
                 },
             )
-            print("POST /api/v1/route/preview  ->", routed.status_code, routed.json())
+            print("POST /api/v1/route/preview  ->", routed.status_code, routed.json()["team"])
 
             ticket = client.post(
                 "/api/v1/tickets",
@@ -66,24 +116,86 @@ def main() -> int:
 
             ticket_id = ticket.json()["id"]
             rerouted = client.post(f"/api/v1/tickets/{ticket_id}/route")
-            print("POST /tickets/{id}/route    ->", rerouted.status_code, rerouted.json()["team"])
+            print(
+                "POST /tickets/{id}/route    ->",
+                rerouted.status_code,
+                rerouted.json()["team"],
+            )
+
+            patched = client.patch(
+                f"/api/v1/tickets/{ticket_id}",
+                json={"status": "open", "priority": "high"},
+            )
+            print(
+                "PATCH /tickets/{id}         ->",
+                patched.status_code,
+                patched.json()["status"],
+                patched.json()["priority"],
+            )
+
+            reply = client.post(
+                f"/api/v1/tickets/{ticket_id}/messages",
+                json={"body": "Looking into the upload error."},
+            )
+            note = client.post(
+                f"/api/v1/tickets/{ticket_id}/messages",
+                json={"body": "Internal: check the S3 presign policy.", "is_internal": True},
+            )
+            print(
+                "POST /tickets/{id}/messages ->",
+                reply.status_code,
+                note.status_code,
+            )
+
+            listing = client.get("/api/v1/tickets")
+            print(
+                "GET  /api/v1/tickets        ->",
+                listing.status_code,
+                f"{len(listing.json())} ticket(s)",
+            )
+
+            teams = client.get("/api/v1/teams")
+            print(
+                "GET  /api/v1/teams          ->",
+                teams.status_code,
+                f"{len(teams.json())} team(s)",
+            )
 
             kb = client.post(
                 "/api/v1/kb/documents",
                 json={
                     "title": "Refund policy",
-                    "content": "# Refunds\n\nDuplicate charges are refunded within 5 business days.",
+                    "content": (
+                        "# Refunds\n\nDuplicate charges are refunded within 5 business days."
+                    ),
                 },
             )
-            print("POST /api/v1/kb/documents   ->", kb.status_code, kb.json())
+            print("POST /api/v1/kb/documents   ->", kb.status_code, kb.json()["chunk_count"])
 
             search = client.post(
                 "/api/v1/kb/search",
                 json={"query": "duplicate charge refund", "top_k": 3},
             )
-            hits = search.json()
-            print("POST /api/v1/kb/search      ->", search.status_code, f"{len(hits)} hit(s)")
+            print(
+                "POST /api/v1/kb/search      ->",
+                search.status_code,
+                f"{len(search.json())} hit(s)",
+            )
 
+            # ---- logout invalidates the cookie from the client's side ----
+            logged_out = client.post("/api/v1/auth/logout")
+            after = client.get("/api/v1/me")
+            print(
+                "POST /auth/logout, GET /me  ->",
+                logged_out.status_code,
+                after.status_code,
+            )
+            if after.status_code != 401:
+                print("cookie survived logout")
+                return 1
+
+        print()
+        print(f"created org {email.split('@')[0]} (smoke-test-…) — safe to delete")
         print("SMOKE_OK")
         return 0
     finally:

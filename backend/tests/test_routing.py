@@ -1,24 +1,22 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.main import app
-from app.services.routing import build_questions, route_ticket
 from app.domain.schemas import RouteRequest
+from app.services.routing import build_questions, route_ticket
 
-client = TestClient(app)
 
-
-def test_fake_router_routes_billing() -> None:
-    response = client.post(
-        "/api/v1/route/preview",
-        json={"subject": "Charged twice", "body": "I see two charges on my invoice for this month"},
+@pytest.mark.asyncio
+async def test_fake_router_routes_billing() -> None:
+    # Service-level: the HTTP surface sits behind auth now (see test_api_integration).
+    result = await route_ticket(
+        RouteRequest(
+            subject="Charged twice",
+            body="I see two charges on my invoice for this month",
+        )
     )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["team"] == "billing"
-    assert 0.0 <= body["confidence"] <= 1.0
+    assert result.team == "billing"
+    assert 0.0 <= result.confidence <= 1.0
 
 
 @pytest.mark.asyncio

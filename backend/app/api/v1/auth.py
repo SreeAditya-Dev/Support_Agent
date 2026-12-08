@@ -1,0 +1,141 @@
+"""Authentication: login, logout, `/me`, and the org bootstrap endpoint.
+
+Session transport is an httpOnly cookie (`td_session`, SameSite=Lax) holding a
+short-lived HS256 JWT. A `Bearer` token with the same value is also accepted so
+scripts and the smoke test can authenticate without a cookie jar.
+
+Deliberate Week-1 omissions (see README): refresh tokens, server-side token
+revocation, rate limiting on login, CSRF tokens, email verification.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Response, status
+
+from app.api.deps import CurrentUser, DbSession
+from app.core.config import get_settings
+from app.core.security import (
+    burn_password_check,
+    create_access_token,
+    verify_password,
+)
+from app.domain.models import User
+from app.domain.schemas import LoginRequest, MeResponse, OrganizationRead, RegisterRequest, UserRead
+from app.repositories import users as users_repo
+from app.services.accounts import create_org_with_owner
+
+router = APIRouter(tags=["auth"])
+
+_INVALID_CREDENTIALS = "Invalid email or password"
+
+
+def _me_payload(user: User, org: object) -> MeResponse:
+    return MeResponse(
+        user=UserRead.model_validate(user),
+        org=OrganizationRead.model_validate(org),
+    )
+
+
+def _issue_session(response: Response, *, user: User) -> str:
+    settings = get_settings()
+    token = create_access_token(
+        user_id=user.id,
+        org_id=user.org_id,
+        role=user.role,
+        secret=settings.secret_key,
+        ttl_minutes=settings.access_token_ttl_minutes,
+    )
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=token,
+        max_age=settings.access_token_ttl_minutes * 60,
+        httponly=True,
+        samesite="lax",
+        secure=settings.secure_cookies,
+        path="/",
+    )
+    return token
+
+
+@router.post(
+    "/auth/register",
+    response_model=MeResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Bootstrap an organization + its first owner",
+)
+async def register(
+    payload: RegisterRequest,
+    response: Response,
+    db: DbSession,
+) -> MeResponse:
+    """Open signup for the self-hosted profile.
+
+    Creates the organization, its owner, and the default team taxonomy, then
+    logs the owner in. Not meant to stay public in a multi-tenant deployment —
+    see README ("Auth flow").
+    """
+    org, user = await create_org_with_owner(
+        db,
+        org_name=payload.org_name,
+        email=str(payload.email),
+        password=payload.password,
+        name=payload.name,
+    )
+    _issue_session(response, user=user)
+    return _me_payload(user, org)
+
+
+@router.post("/auth/login", response_model=MeResponse)
+async def login(
+    payload: LoginRequest,
+    response: Response,
+    db: DbSession,
+) -> MeResponse:
+    candidates = await users_repo.find_login_candidates(db, email=str(payload.email))
+    if payload.org_slug is not None:
+        wanted = payload.org_slug.strip().lower()
+        candidates = [(user, org) for user, org in candidates if org.slug == wanted]
+
+    if not candidates:
+        burn_password_check(payload.password)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_INVALID_CREDENTIALS)
+
+    if len(candidates) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email belongs to multiple organizations; pass org_slug",
+        )
+
+    user, org = candidates[0]
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_INVALID_CREDENTIALS)
+
+    _issue_session(response, user=user)
+    return _me_payload(user, org)
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(response: Response) -> None:
+    """Clear the cookie. The JWT itself stays valid until `exp` (no denylist yet)."""
+    settings = get_settings()
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=settings.secure_cookies,
+    )
+
+
+@router.get("/me", response_model=MeResponse)
+async def me(user: CurrentUser, db: DbSession) -> MeResponse:
+    org = await users_repo.get_organization(db, org_id=user.org_id)
+    if org is None:  # token for a deleted org; treat as unauthenticated
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session is stale")
+    return _me_payload(user, org)
+
+
+@router.get("/auth/session", include_in_schema=False)
+async def session_present(user: CurrentUser) -> dict[str, str]:
+    """Tiny helper for the smoke script: 200 when the session cookie is valid."""
+    return {"user_id": str(user.id), "role": user.role}

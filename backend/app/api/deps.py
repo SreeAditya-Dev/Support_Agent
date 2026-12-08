@@ -1,0 +1,95 @@
+"""FastAPI dependencies: DB session, authenticated user, role gates.
+
+Session lifetime = request lifetime. `get_db` commits when the handler returns
+and rolls back when it raises, so endpoints can stay "mutate and return" without
+sprinkling commits (a 4xx rolls back any partial writes).
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.db import get_sessionmaker
+from app.core.security import TokenError, decode_access_token
+from app.domain.models import User
+from app.repositories.users import get_user
+
+
+async def get_db() -> AsyncIterator[AsyncSession]:
+    async with get_sessionmaker()() as session:
+        try:
+            yield session
+            await session.commit()
+        except BaseException:
+            await session.rollback()
+            raise
+
+
+DbSession = Annotated[AsyncSession, Depends(get_db)]
+
+
+def session_token(request: Request) -> str | None:
+    """Session JWT from the httpOnly cookie, or a Bearer header (scripts/CLI)."""
+    settings = get_settings()
+    cookie = request.cookies.get(settings.session_cookie_name)
+    if cookie:
+        return cookie
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        token = header[7:].strip()
+        return token or None
+    return None
+
+
+async def get_current_user(request: Request, db: DbSession) -> User:
+    token = session_token(request)
+    if token is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        claims = decode_access_token(token, secret=get_settings().secret_key)
+    except TokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    # Re-read the user so a deleted account or a changed role takes effect
+    # immediately, and so `org_id` always comes from the database, never a token
+    # claim alone.
+    user = await get_user(db, org_id=claims.org_id, user_id=claims.user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def require_role(*roles: str) -> Callable[..., Awaitable[User]]:
+    """Dependency factory: `Depends(require_role(UserRole.owner))`."""
+    allowed = frozenset(roles)
+
+    async def dependency(user: CurrentUser) -> User:
+        if user.role not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Requires role: {', '.join(sorted(allowed))}",
+            )
+        return user
+
+    return dependency
