@@ -5,12 +5,17 @@
 - `backend/` — FastAPI app. Entrypoint `app/main.py`; routers in `app/api/v1/`; provider adapters in `app/providers/`; routing in `app/services/routing.py`.
 - `frontend/` — Next.js 15 App Router UI. API client in `lib/api.ts`; intake form in `components/ticket-intake.tsx`.
 - `PLAN.md` — design intent (architecture, routing, model ladder, cost). `PLAN.md` §9.2 still says `apps/api`/`apps/web`; the real directories are `backend/`/`frontend/`.
-- Current state (Week 2 landed): auth (httpOnly JWT cookie), orgs, RBAC
-  (`owner`/`agent`/`requester`), persisted tickets/messages/teams, and the knowledge base —
+- Current state (Week 3 landed): auth (httpOnly JWT cookie), orgs, RBAC
+  (`owner`/`agent`/`requester`), persisted tickets/messages/teams, the knowledge base —
   ingestion (JSON paste, multipart PDF/MD/TXT/HTML, single-page URL), heading-aware
-  chunking + embeddings, and hybrid retrieval (pgvector + Postgres FTS → RRF) — all in
-  Postgres via SQLAlchemy 2.0 + Alembic (`0001_initial_schema`). RLS, the Arq worker,
-  Docker Compose, and CI are **not implemented** (RLS is Week 7).
+  chunking + embeddings, and hybrid retrieval (pgvector + Postgres FTS → RRF) — and
+  calibrated routing: the org's taxonomy drives the Decision call, the response carries
+  the three PLAN §5.3 bands (`auto`/`review`/`human`) from confidence + top-2 margin +
+  `in_scope`, a Decision → generation → human fallback chain, evidence persisted into
+  `routing_decisions.probabilities`, `GET /analytics/routing`, and
+  `GET /tickets?needs_review=true`. All in Postgres via SQLAlchemy 2.0 + Alembic
+  (`0001_initial_schema`). RLS, the Arq worker, Docker Compose, and CI are **not
+  implemented** (RLS is Week 7).
 - Git repo on `main`, remote `origin` → `github.com/SreeAditya-Dev/Support_Agent`. No CI
   workflow yet; verification is via the local scripts below, not git/CI.
 - Commit history is Conventional Commits, one concern per commit (`chore:`, `docs:`,
@@ -23,10 +28,11 @@ Backend — use the existing venv (`.venv` is already installed; if missing, run
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q                  # 93 unit tests, no network/DB
+.\.venv\Scripts\python.exe -m pytest -q                  # 125 unit tests, no network/DB
 .\.venv\Scripts\python.exe -m pytest tests/test_routing.py::test_fake_router_routes_billing -q
 .\.venv\Scripts\python.exe -m ruff check app
 .\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe scripts\routing_bench.py      # 51-ticket golden set, offline
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
@@ -36,6 +42,10 @@ Postgres integration tests are opt-in and run inside a rolled-back transaction:
 cd backend
 $env:RUN_DB_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest tests/test_api_db.py tests/test_kb_db.py -q
+
+# or, shell-agnostic (sets the variable in-process):
+.\.venv\Scripts\python.exe scripts\run_db_tests.py
+.\.venv\Scripts\python.exe scripts\run_db_tests.py tests\test_kb_db.py -k ingestion
 ```
 
 Frontend:
@@ -92,7 +102,7 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - `scripts/smoke_stack.py` force-kills whatever listens on :3000/:8000 before and after the run. Do not run it if other servers on those ports matter. It expects `backend/.venv`.
 - It runs `npm run start`, so `npm run build` must be current after any frontend change.
 - Baseline checks (verified 2026-12-08): `ruff check app` passes; `ruff check .` fails only with 4 pre-existing E501s in `scripts/init_db.py`; `mypy app` has 6 pre-existing `dict` type-arg errors. Treat these as baseline, not regressions — do not "fix" them as part of unrelated work.
-- `pytest -q` = 93 unit tests, no network/DB (URL/slug normalisation, RBAC rules, Argon2/JWT helpers, KB chunking/HTML/MIME/SSRF/RRF). 23 more DB tests skip unless `RUN_DB_TESTS=1`. `pytest-asyncio` is in auto mode. In cmd.exe `set VAR=1 && pytest` does not stick — run the suite from a `.bat`/PowerShell session that sets `$env:RUN_DB_TESTS`.
+- `pytest -q` = 125 unit tests, no network/DB (URL/slug normalisation, RBAC rules, Argon2/JWT helpers, KB chunking/HTML/MIME/SSRF/RRF, routing bands/margin/fallback). 31 more DB tests skip unless `RUN_DB_TESTS=1`. `pytest-asyncio` is in auto mode. In cmd.exe `set VAR=1 && pytest` does not stick — use `scripts\run_db_tests.py`, which sets the variable in-process.
 - `pymupdf` is pinned `<2` (2.x drags in `onnxruntime`/`numpy` via the layout extra). `kb_chunks.tsv` is `GENERATED ALWAYS ... STORED`; it is mapped with `Computed` and must never be inserted/updated.
 - Auth: every ticket/team/route/kb endpoint requires a session (`td_session` cookie or `Authorization: Bearer`); `/health*`, `/providers`, `/auth/*` are public. Cross-tenant ids return 404, never 403.
 - README's “Week 0 / ~$95/mo” lines are stale; `PLAN.md` §10 has the current ~$31/mo model. Prefer code and scripts over README prose.
