@@ -308,7 +308,7 @@ def main() -> int:
             and "Create organization" in login_page.text,
             "api url baked into bundle": any(
                 "localhost:8000" in chunk.read_text(encoding="utf-8", errors="ignore")
-                for chunk in (FRONTEND_DIR / ".next" / "static" / "chunks" / "app").glob("page-*.js")
+                for chunk in (FRONTEND_DIR / ".next" / "static" / "chunks").rglob("*.js")
             ),
             "CORS allows web origin": preflight.headers.get("access-control-allow-origin")
             == WEB_ORIGIN,
