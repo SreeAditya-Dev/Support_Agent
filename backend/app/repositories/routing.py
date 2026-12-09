@@ -20,7 +20,14 @@ async def record(
     confidence: float | None,
     latency_ms: int | None = None,
     cost_usd: float = 0.0,
+    probabilities: dict[str, object] | None = None,
 ) -> RoutingDecision:
+    """Persist one routing decision (append-only).
+
+    ``probabilities`` stores the full evidence envelope: team distribution,
+    ``in_scope``, ``severity``, ``churn_risk``, ``margin``, ``decision``
+    band, and which fallback stage produced the answer.
+    """
     decision = RoutingDecision(
         ticket_id=ticket_id,
         model=model,
@@ -28,6 +35,7 @@ async def record(
         confidence=confidence,
         latency_ms=latency_ms,
         cost_usd=Decimal(str(cost_usd)),
+        probabilities=probabilities or {},
     )
     session.add(decision)
     await session.flush()

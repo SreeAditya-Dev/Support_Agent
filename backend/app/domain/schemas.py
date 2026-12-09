@@ -9,6 +9,15 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+# Re-exported for type convenience
+__all__ = [
+    "RouteRequest",
+    "RouteResponse",
+    "RoutingAnalyticsResponse",
+    "RoutingBandCounts",
+    "RoutingTeamStat",
+]
+
 # `EmailStr` (email-validator) rejects reserved special-use TLDs such as
 # `.test`, which the seed accounts in `.env.example` use. A structural check is
 # enough for a login identifier: the address is only ever compared to a stored
@@ -70,9 +79,16 @@ class RouteResponse(BaseModel):
     team: str
     confidence: float
     needs_review: bool
+    # Three-band decision (PLAN.md §5.3): "auto" | "review" | "human"
+    decision: str = "review"
+    margin: float = 1.0
     severity: float | None = None
     churn_risk: float | None = None
     in_scope: float | None = None
+    # Full team probability distribution from the Decision provider.
+    probabilities: dict[str, object] = Field(default_factory=dict)
+    # Which fallback stage produced this result: "decision" | "generation" | "none"
+    fallback_stage: str = "decision"
     model: str
     latency_ms: int
     cost_usd: float
@@ -323,4 +339,34 @@ class TicketDetail(Ticket):
     resolved_at: datetime | None = None
     messages: list[MessageRead] = Field(default_factory=list)
     routing: RoutingInfo | None = None
+
+
+# --------------------------------------------------------------------------- #
+# routing analytics
+# --------------------------------------------------------------------------- #
+class RoutingBandCounts(BaseModel):
+    auto: int = 0
+    review: int = 0
+    human: int = 0
+
+
+class RoutingTeamStat(BaseModel):
+    team: str
+    count: int
+    avg_confidence: float
+
+
+class RoutingAnalyticsResponse(BaseModel):
+    """Response for GET /analytics/routing."""
+
+    total: int
+    bands: RoutingBandCounts
+    low_confidence_rate: float
+    # None when the window holds no decisions with a recorded confidence.
+    avg_confidence: float | None = None
+    p95_latency_ms: float
+    total_cost_usd: float
+    cost_per_1k: float
+    by_team: list[RoutingTeamStat]
+    window: dict[str, str | None]
 

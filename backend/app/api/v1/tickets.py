@@ -158,6 +158,7 @@ async def list_tickets(
     status: TicketStatus | None = None,
     team_id: UUID | None = None,
     assignee_id: UUID | None = None,
+    needs_review: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[Ticket]:
     rows = await tickets_repo.list_tickets(
@@ -167,6 +168,7 @@ async def list_tickets(
         status=status.value if status is not None else None,
         team_id=team_id,
         assignee_id=assignee_id,
+        needs_review=needs_review,
         limit=limit,
     )
     return [_ticket_read(ticket, team_name, confidence) for ticket, team_name, confidence in rows]
@@ -281,13 +283,36 @@ async def route_existing_ticket(
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
 
-    result = await route_ticket(RouteRequest(subject=ticket.subject, body=ticket.body))
+    # Build org taxonomy from the DB; fall back to defaults when the org has no teams.
+    org_teams_list = await teams_repo.list_teams(db, org_id=user.org_id, include_inactive=False)
+    org_taxonomy: dict[str, str] | None = None
+    if org_teams_list:
+        org_taxonomy = {
+            t.name: (t.description or t.name) for t in org_teams_list
+        }
 
-    # Persist the prediction: `tickets.team_id` for the assignment (matched by
-    # name against this org's taxonomy) and the decision row for confidence.
-    team = await teams_repo.get_team_by_name(db, org_id=user.org_id, name=result.team)
-    if team is not None:
-        ticket.team_id = team.id
+    result = await route_ticket(
+        RouteRequest(subject=ticket.subject, body=ticket.body),
+        teams=org_taxonomy,
+    )
+
+    # Persist evidence envelope in the probabilities JSONB column.
+    evidence: dict[str, object] = {
+        **result.probabilities,
+        "in_scope": result.in_scope,
+        "severity": result.severity,
+        "churn_risk": result.churn_risk,
+        "margin": result.margin,
+        "decision": result.decision,
+        "fallback_stage": result.fallback_stage,
+    }
+
+    # Assignment: only auto/review bands set team_id; human band leaves it intact.
+    if result.decision in ("auto", "review"):
+        team = await teams_repo.get_team_by_name(db, org_id=user.org_id, name=result.team)
+        if team is not None:
+            ticket.team_id = team.id
+
     await routing_repo.record(
         db,
         ticket_id=ticket.id,
@@ -296,11 +321,24 @@ async def route_existing_ticket(
         confidence=result.confidence,
         latency_ms=result.latency_ms,
         cost_usd=result.cost_usd,
+        probabilities=evidence,
     )
     return result
 
 
 @router.post("/route/preview", response_model=RouteResponse)
-async def route_preview(payload: RouteRequest, user: CurrentUser) -> RouteResponse:
-    """Classify without persisting — the routing spike, now authenticated."""
-    return await route_ticket(payload)
+async def route_preview(
+    payload: RouteRequest,
+    user: CurrentUser,
+    db: DbSession,
+) -> RouteResponse:
+    """Classify without persisting — the routing spike, now authenticated.
+
+    Uses the org's taxonomy when available; falls back to DEFAULT_TEAMS.
+    """
+    org_teams_list = await teams_repo.list_teams(db, org_id=user.org_id, include_inactive=False)
+    org_taxonomy: dict[str, str] | None = None
+    if org_teams_list:
+        org_taxonomy = {t.name: (t.description or t.name) for t in org_teams_list}
+
+    return await route_ticket(payload, teams=org_taxonomy)

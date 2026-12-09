@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.models import Team, Ticket, TicketMessage
+from app.domain.models import RoutingDecision, Team, Ticket, TicketMessage
 
 # Statuses that stamp / clear `resolved_at`.
 RESOLVED_STATUSES = frozenset({"resolved", "closed"})
@@ -26,8 +26,6 @@ def _team_name_subquery() -> Any:
 
 
 def _latest_confidence_subquery() -> Any:
-    from app.domain.models import RoutingDecision
-
     return (
         select(RoutingDecision.confidence)
         .where(RoutingDecision.ticket_id == Ticket.id)
@@ -74,6 +72,17 @@ async def get_ticket(
     return await session.scalar(statement)
 
 
+def _latest_decision_band_subquery() -> Any:
+    """Return the ``decision`` band stored in the latest routing_decisions row."""
+    return (
+        select(RoutingDecision.probabilities["decision"].astext)
+        .where(RoutingDecision.ticket_id == Ticket.id)
+        .order_by(RoutingDecision.created_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
 async def list_tickets(
     session: AsyncSession,
     *,
@@ -82,9 +91,15 @@ async def list_tickets(
     status: str | None = None,
     team_id: UUID | None = None,
     assignee_id: UUID | None = None,
+    needs_review: bool | None = None,
     limit: int = 50,
 ) -> list[tuple[Ticket, str | None, float | None]]:
-    """Returns `(ticket, team_name, latest_confidence)` — single round trip."""
+    """Returns `(ticket, team_name, latest_confidence)` — single round trip.
+
+    ``needs_review=True`` keeps only tickets whose latest routing decision is
+    in the ``review`` or ``human`` band.  ``needs_review=False`` keeps only
+    tickets in the ``auto`` band.  ``None`` returns all tickets.
+    """
     statement = (
         select(Ticket, _team_name_subquery(), _latest_confidence_subquery())
         .where(Ticket.org_id == org_id)
@@ -99,6 +114,13 @@ async def list_tickets(
         statement = statement.where(Ticket.team_id == team_id)
     if assignee_id is not None:
         statement = statement.where(Ticket.assignee_id == assignee_id)
+    if needs_review is not None:
+        # Correlated subquery: latest routing decision band stored in probabilities JSONB.
+        band_sub = _latest_decision_band_subquery()
+        if needs_review:
+            statement = statement.where(band_sub.in_(["review", "human"]))
+        else:
+            statement = statement.where(band_sub == "auto")
 
     rows = (await session.execute(statement)).all()
     return [(row[0], row[1], row[2]) for row in rows]
@@ -123,8 +145,6 @@ async def latest_confidence(
     org_id: UUID,
     ticket_id: UUID,
 ) -> float | None:
-    from app.domain.models import RoutingDecision
-
     return await session.scalar(
         select(RoutingDecision.confidence)
         .join(Ticket, Ticket.id == RoutingDecision.ticket_id)

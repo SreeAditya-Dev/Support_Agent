@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.v1 import admin, auth, health, kb, teams, tickets
+from app.api.v1 import admin, analytics, auth, health, kb, teams, tickets
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(health.router)
@@ -13,3 +13,4 @@ router.include_router(teams.router)
 router.include_router(tickets.router)
 router.include_router(kb.router)
 router.include_router(admin.router)
+router.include_router(analytics.router)

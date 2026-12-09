@@ -3,14 +3,37 @@
 One Decision call, 4–6 atomic questions, no generation. The taxonomy lives in
 the DB per org; this module takes the descriptions as input so it stays
 tenant-agnostic and unit-testable.
+
+Fallback chain (PLAN.md §5.3 "API error/timeout"):
+  1. DecisionProvider.decide()       — primary
+  2. GenerationProvider.answer()     — structured JSON fallback
+  3. Synthetic human-band result     — never 500
+
+Thresholds (PLAN.md §5.3):
+  - conf >= auto_route_confidence AND margin >= auto_route_margin  → band "auto"
+  - review_route_confidence <= conf < auto_route_confidence        → band "review"
+  - conf < review_route_confidence OR in_scope < min_in_scope OR margin < auto_route_margin
+                                                                   → band "human"
+Most conservative band wins when multiple conditions fire.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import time
+from typing import Literal
+
 from app.core.config import get_settings
 from app.domain.schemas import RouteRequest, RouteResponse
-from app.providers.base import DecisionQuestion
-from app.providers.registry import get_decision_provider
+from app.providers.base import (
+    DecisionAnswer,
+    DecisionProvider,
+    DecisionQuestion,
+    GenerationProvider,
+)
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_TEAMS: dict[str, str] = {
     "technical": "Bugs, errors, integrations, API, performance.",
@@ -24,15 +47,25 @@ DEFAULT_TEAMS: dict[str, str] = {
 SEVERITY_LEVELS = ["Cosmetic", "Workaround available", "Fully blocked"]
 CHURN_LEVELS = ["None", "Mild frustration", "Mentions alternatives", "Threatens to cancel"]
 
+RoutingBand = Literal["auto", "review", "human"]
+
 
 def build_questions(teams: dict[str, str] | None = None) -> list[DecisionQuestion]:
-    teams = teams or DEFAULT_TEAMS
+    """Build the question set for one Decision call.
+
+    ``teams`` should be ``{name: description}`` for the org's active teams.
+    If absent, falls back to ``DEFAULT_TEAMS``. An ``other`` catch-all is
+    always injected so the model always has an escape hatch.
+    """
+    resolved = dict(teams) if teams else dict(DEFAULT_TEAMS)
+    if "other" not in resolved:
+        resolved["other"] = "Anything outside the categories above."
     return [
         DecisionQuestion(
             key="team",
             type="choice",
             instructions="Which team should handle this request?",
-            criteria=teams,
+            criteria=resolved,
         ),
         DecisionQuestion(
             key="in_scope",
@@ -58,9 +91,144 @@ def build_questions(teams: dict[str, str] | None = None) -> list[DecisionQuestio
     ]
 
 
-async def route_ticket(request: RouteRequest) -> RouteResponse:
+def _compute_margin(probabilities: dict[str, float]) -> float:
+    """Return top-1 minus top-2 probability; 1.0 when fewer than 2 entries."""
+    if len(probabilities) < 2:
+        return 1.0
+    sorted_probs = sorted(probabilities.values(), reverse=True)
+    return sorted_probs[0] - sorted_probs[1]
+
+
+def _classify_band(
+    *,
+    confidence: float,
+    margin: float,
+    in_scope: float | None,
+    auto_route_confidence: float,
+    review_route_confidence: float,
+    auto_route_margin: float,
+    min_in_scope: float,
+) -> RoutingBand:
+    """Apply three-band policy (PLAN.md §5.3). Most conservative band wins."""
+    # human conditions (checked first so they always win)
+    if in_scope is not None and in_scope < min_in_scope:
+        return "human"
+    if confidence < review_route_confidence:
+        return "human"
+    if margin < auto_route_margin:
+        return "human"
+    # auto condition (all criteria must pass)
+    if confidence >= auto_route_confidence:
+        return "auto"
+    # review: in [review_route_confidence, auto_route_confidence)
+    return "review"
+
+
+async def _fallback_via_generation(
+    *,
+    generation_provider: GenerationProvider,
+    text_parts: list[str],
+    teams: dict[str, str],
+    model_name: str,
+    started: float,
+) -> tuple[str, float, dict[str, object], str]:
+    """Attempt structured routing via the generation provider.
+
+    Returns ``(team, confidence, probabilities_dict, model_name)``.
+    Raises on failure (caller handles).
+    """
+    allowed_keys = list(teams.keys())
+    prompt_body = (
+        "You are a support ticket router. "
+        "Reply with ONLY valid JSON on a single line.\n"
+        "Return: {\"team\": \"<one of the taxonomy keys>\", \"confidence\": <0.0-1.0>}\n"
+        f"Taxonomy keys (choose exactly one): {allowed_keys}\n\n"
+        "Ticket:\n" + "\n".join(text_parts)
+    )
+    gen_result = await generation_provider.answer(
+        question=prompt_body,
+        context_chunks=[],
+    )
+    raw = (gen_result.answer or gen_result.raw or "").strip()
+    parsed = json.loads(raw)
+    team = str(parsed.get("team", "other"))
+    if team not in teams:
+        team = "other"
+    confidence = float(parsed.get("confidence", 0.5))
+    probabilities_gen: dict[str, object] = {team: confidence, "fallback": 1.0}
+    return team, confidence, probabilities_gen, model_name
+
+
+_DecisionTuple = tuple[
+    str, float, dict[str, object], float | None, float | None, float | None,
+    str, int, float, str
+]
+
+
+async def _attempt_decision(
+    *,
+    decision_provider: DecisionProvider,
+    text_parts: list[str],
+    questions: list[DecisionQuestion],
+) -> _DecisionTuple:
+    """Run the Decision provider and extract routing fields.
+
+    Returns:
+        team, confidence, probabilities, in_scope, severity, churn_risk,
+        model, latency_ms, cost_usd, fallback_stage
+    """
+    result = await decision_provider.decide(text_parts=text_parts, questions=questions)
+    team_ans: DecisionAnswer = result.answers["team"]
+    in_scope_ans: DecisionAnswer = result.answers["in_scope"]
+    severity_ans: DecisionAnswer = result.answers.get("severity", DecisionAnswer(
+        key="severity", type="score", confidence=0.0
+    ))
+    churn_ans: DecisionAnswer = result.answers.get("churn_risk", DecisionAnswer(
+        key="churn_risk", type="score", confidence=0.0
+    ))
+    probs_obj: dict[str, object] = dict(team_ans.probabilities)
+    return (
+        team_ans.choice or "other",
+        team_ans.confidence,
+        probs_obj,
+        in_scope_ans.probability,
+        severity_ans.score,
+        churn_ans.score,
+        result.model,
+        result.latency_ms,
+        result.cost_usd,
+        "decision",
+    )
+
+
+async def route_ticket(
+    request: RouteRequest,
+    *,
+    teams: dict[str, str] | None = None,
+    _decision_provider: DecisionProvider | None = None,
+    _generation_provider: GenerationProvider | None = None,
+) -> RouteResponse:
+    """Route one ticket.
+
+    ``teams`` — org taxonomy ``{name: description}``; falls back to
+    ``DEFAULT_TEAMS`` when ``None``. Injectable providers enable unit tests
+    without touching the registry / settings.
+    """
     settings = get_settings()
-    provider = get_decision_provider()
+
+    # Resolve providers (allow injection for testing)
+    if _decision_provider is None:
+        from app.providers.registry import get_decision_provider
+        _decision_provider = get_decision_provider()
+    if _generation_provider is None:
+        from app.providers.registry import get_generation_provider
+        _generation_provider = get_generation_provider()
+
+    effective_teams = dict(teams) if teams else dict(DEFAULT_TEAMS)
+    if "other" not in effective_teams:
+        effective_teams["other"] = "Anything outside the categories above."
+
+    questions = build_questions(effective_teams)
 
     text_parts = [f"Subject: {request.subject}", request.body]
     if request.customer_tier:
@@ -68,29 +236,102 @@ async def route_ticket(request: RouteRequest) -> RouteResponse:
     if request.product:
         text_parts.append(f"Product: {request.product}")
 
-    result = await provider.decide(
-        text_parts=text_parts,
-        questions=build_questions(),
+    # --- Stage 1: Decision provider ---
+    team = "other"
+    confidence = 0.0
+    probabilities: dict[str, object] = {}
+    in_scope: float | None = None
+    severity: float | None = None
+    churn_risk: float | None = None
+    model = "fallback:none"
+    latency_ms = 0
+    cost_usd = 0.0
+    fallback_stage = "decision"
+    t0 = time.perf_counter()
+
+    try:
+        (
+            team,
+            confidence,
+            probabilities,
+            in_scope,
+            severity,
+            churn_risk,
+            model,
+            latency_ms,
+            cost_usd,
+            fallback_stage,
+        ) = await _attempt_decision(
+            decision_provider=_decision_provider,
+            text_parts=text_parts,
+            questions=questions,
+        )
+    except Exception as exc:
+        logger.warning("Decision provider failed (%s), trying generation fallback", exc)
+        # --- Stage 2: Generation provider fallback ---
+        try:
+            gen_team, gen_conf, gen_probs_obj, gen_model = await _fallback_via_generation(
+                generation_provider=_generation_provider,
+                text_parts=text_parts,
+                teams=effective_teams,
+                model_name=settings.anthropic_model,
+                started=t0,
+            )
+            team = gen_team
+            confidence = gen_conf
+            probabilities = gen_probs_obj
+            in_scope = None  # generation fallback doesn't assess scope
+            model = gen_model
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            fallback_stage = "generation"
+        except Exception as exc2:
+            logger.error("Generation fallback also failed (%s), returning synthetic human", exc2)
+            # --- Stage 3: Synthetic human result ---
+            team = "other"
+            confidence = 0.0
+            synth: dict[str, object] = {"other": 1.0}
+            probabilities = synth
+            in_scope = None
+            model = "fallback:none"
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            fallback_stage = "none"
+
+    # Annotate probabilities with fallback stage info
+    if fallback_stage != "decision":
+        probabilities["fallback"] = 1.0
+        probabilities["fallback_stage"] = fallback_stage
+
+    margin = _compute_margin(
+        {k: v for k, v in probabilities.items()
+         if k not in ("fallback", "fallback_stage") and isinstance(v, (int, float))}
     )
 
-    team_answer = result.answers["team"]
-    in_scope = result.answers["in_scope"].probability
-    confidence = team_answer.confidence
-
-    # Thresholds (PLAN.md §5.3). Advisory only — never execute actions here.
-    needs_review = (
-        confidence < settings.auto_route_confidence
-        or (in_scope is not None and in_scope < 0.8)
+    band = _classify_band(
+        confidence=confidence,
+        margin=margin,
+        in_scope=in_scope,
+        auto_route_confidence=settings.auto_route_confidence,
+        review_route_confidence=settings.review_route_confidence,
+        auto_route_margin=settings.auto_route_margin,
+        min_in_scope=settings.min_in_scope,
     )
+
+    # Always force human band for synthetic/generation fallback with zero confidence
+    if fallback_stage == "none":
+        band = "human"
 
     return RouteResponse(
-        team=team_answer.choice or "other",
+        team=team,
         confidence=confidence,
-        needs_review=needs_review,
-        severity=result.answers["severity"].score,
-        churn_risk=result.answers["churn_risk"].score,
+        needs_review=(band != "auto"),
+        decision=band,
+        margin=margin,
+        severity=severity,
+        churn_risk=churn_risk,
         in_scope=in_scope,
-        model=result.model,
-        latency_ms=result.latency_ms,
-        cost_usd=result.cost_usd,
+        probabilities=probabilities,
+        fallback_stage=fallback_stage,
+        model=model,
+        latency_ms=latency_ms,
+        cost_usd=cost_usd,
     )

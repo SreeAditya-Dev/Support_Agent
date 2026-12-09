@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     retrieval_rerank_top_n: int = 6
     duplicate_cosine_threshold: float = 0.86
     auto_route_confidence: float = 0.70
+    review_route_confidence: float = 0.50
+    auto_route_margin: float = 0.15
+    min_in_scope: float = 0.80
     groundedness_threshold: float = 0.85
 
     @property
