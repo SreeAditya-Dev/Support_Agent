@@ -93,6 +93,8 @@ export type TicketDetail = Ticket & {
   routing: RoutingInfo | null;
   /** Week 4: drafts for this ticket, newest first. */
   suggestions: Suggestion[];
+  /** Week 5: accept/edit/reject events, newest first. */
+  feedback: FeedbackEntry[];
 };
 
 export type Team = {
@@ -515,7 +517,24 @@ export type RejectReason =
   | "unsupported"
   | "too_vague"
   | "wrong_tone"
+  | "wrong_team"
+  | "missing_context"
+  | "policy_risk"
   | "other";
+
+export type FeedbackAction = "accept" | "edit" | "reject";
+
+/** A recorded agent decision about a draft — the feedback loop's raw signal. */
+export type FeedbackEntry = {
+  id: string;
+  ticket_id: string;
+  suggestion_id: string | null;
+  actor_id: string | null;
+  action: FeedbackAction;
+  reason_code: string | null;
+  comment: string | null;
+  created_at: string;
+};
 
 export type Suggestion = {
   id: string;
@@ -716,6 +735,105 @@ export type RoutingAnalyticsParams = {
 export function getRoutingAnalytics(params: RoutingAnalyticsParams = {}) {
   const query = buildQuery({ from: params.from, to: params.to });
   return request<RoutingAnalytics>(`/api/v1/analytics/routing${query}`);
+}
+
+// --------------------------------------------------------------------------- //
+// Week 5 — related tickets, escalation handoff, cost ledger
+// --------------------------------------------------------------------------- //
+
+/**
+ * A ticket the current one resembles. `verified` distinguishes "the Decision
+ * model agreed this is the same underlying problem" from "the embedding is
+ * merely close" — lexical neighbours like "payment failed" and "payment
+ * refunded" look alike but are operationally different.
+ */
+export type RelatedTicket = {
+  ticket_id: string;
+  subject: string;
+  status: string;
+  /** Cosine similarity against the current ticket (0–1). */
+  similarity: number;
+  verified: boolean;
+  /** How the earlier ticket was resolved; resolved tickets only. */
+  prior_resolution: string | null;
+  citations: string[];
+  resolved_at: string | null;
+};
+
+export type RelatedTicketsParams = {
+  limit?: number;
+  /** `all` searches open and resolved; the API defaults to both. */
+  status?: "open" | "resolved" | "all";
+};
+
+/** Owner/agent only. Never auto-closes or merges — it only informs. */
+export function getRelatedTickets(
+  ticketId: string,
+  params: RelatedTicketsParams = {},
+) {
+  const query = buildQuery({ limit: params.limit, status: params.status });
+  return request<RelatedTicket[]>(`/api/v1/tickets/${ticketId}/related${query}`);
+}
+
+export type EscalationReason =
+  | "insufficient_context"
+  | "low_confidence"
+  | "policy_risk"
+  | "customer_request"
+  | "complex_case"
+  | "other";
+
+export type EscalationInput = {
+  reason: EscalationReason;
+  /** Extra context for the handoff summary. */
+  note?: string;
+};
+
+export type Escalation = {
+  id: string;
+  ticket_id: string;
+  reason: EscalationReason;
+  /** Latest routing confidence for the ticket; null when unrouted. */
+  confidence: number | null;
+  assigned_to: string | null;
+  sla_due_at: string | null;
+  created_at: string;
+  /** Agent-facing handoff, also persisted as an internal message. */
+  summary: string;
+};
+
+/** Owner/agent only. Sets the ticket status to `escalated`. */
+export function escalateTicket(ticketId: string, input: EscalationInput) {
+  return request<Escalation>(`/api/v1/tickets/${ticketId}/escalate`, {
+    method: "POST",
+    body: { reason: input.reason, note: input.note || null },
+  });
+}
+
+/** One row of a cost breakdown, keyed by `purpose` or by `model`. */
+export type CostBreakdownRow = {
+  key: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+};
+
+export type CostAnalytics = {
+  total_cost_usd: number;
+  total_calls: number;
+  tickets_with_calls: number;
+  /** Null, not 0, when the window has no model calls. */
+  cost_per_ticket: number | null;
+  by_purpose: CostBreakdownRow[];
+  by_model: CostBreakdownRow[];
+  window: { from: string | null; to: string | null };
+};
+
+/** Owner/agent only on the API (requester -> 403). */
+export function getCostAnalytics(params: RoutingAnalyticsParams = {}) {
+  const query = buildQuery({ from: params.from, to: params.to });
+  return request<CostAnalytics>(`/api/v1/analytics/costs${query}`);
 }
 
 export function getHealth() {

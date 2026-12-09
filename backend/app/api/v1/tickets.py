@@ -1,23 +1,31 @@
-"""Ticket + message endpoints, backed by Postgres (Week 1).
+"""Ticket + message endpoints, backed by Postgres (Weeks 1-5).
 
-Every handler derives `org_id` from the session — never from the request body —
+Every handler derives `org_id` from the session -- never from the request body --
 and every repository call is org-scoped. Requesters are additionally filtered
 by `requester_id` and never see internal notes.
 """
 
 from __future__ import annotations
 
+import logging
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.config import get_settings
 from app.domain.models import Ticket as TicketModel
 from app.domain.models import User
 from app.domain.schemas import (
+    EscalateRequest,
+    EscalateResponse,
+    EscalationRead,
+    FeedbackRead,
     MessageCreate,
     MessageRead,
+    RelatedTicket,
     RouteRequest,
     RouteResponse,
     RoutingInfo,
@@ -30,11 +38,16 @@ from app.domain.schemas import (
     TicketPriority,
     TicketStatus,
 )
+from app.providers.registry import get_generation_provider
+from app.repositories import escalations as escalations_repo
+from app.repositories import feedback as feedback_repo
+from app.repositories import model_calls as mc_repo
 from app.repositories import routing as routing_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import teams as teams_repo
 from app.repositories import tickets as tickets_repo
 from app.repositories import users as users_repo
+from app.services.dedupe import related_tickets as find_related
 from app.services.permissions import (
     REQUESTER,
     can_read_internal_notes,
@@ -44,6 +57,8 @@ from app.services.permissions import (
     can_write_internal_note,
 )
 from app.services.routing import route_ticket
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["tickets"])
 
@@ -84,6 +99,14 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
         db, org_id=user.org_id, ticket_id=ticket.id
     )
 
+    # Feedback rows are only surfaced to agents/owners (requesters never see them).
+    feedback_rows: list[FeedbackRead] = []
+    if user.role != REQUESTER:
+        raw_feedback = await feedback_repo.list_for_ticket(
+            db, org_id=user.org_id, ticket_id=ticket.id
+        )
+        feedback_rows = [FeedbackRead.model_validate(fb) for fb in raw_feedback]
+
     return TicketDetail(
         **_ticket_read(ticket, team_name, confidence).model_dump(),
         priority=TicketPriority(ticket.priority) if ticket.priority else None,
@@ -104,6 +127,7 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
             else None
         ),
         suggestions=[SuggestionRead.model_validate(s) for s in suggestion_rows],
+        feedback=feedback_rows,
     )
 
 
@@ -329,6 +353,24 @@ async def route_existing_ticket(
         cost_usd=result.cost_usd,
         probabilities=evidence,
     )
+
+    # Record model call in the cost ledger (Week 5: closes the routing gap).
+    _provider = "gemini" if "gemini" in result.model.lower() else (
+        "fake" if "fake" in result.model.lower() else result.model.split(":")[0]
+    )
+    await mc_repo.record(
+        db,
+        org_id=user.org_id,
+        ticket_id=ticket.id,
+        purpose="routing",
+        provider=_provider,
+        model=result.model,
+        input_tokens=0,  # Decision 1 is zero-output-token; input tokens not exposed
+        output_tokens=0,
+        cost_usd=result.cost_usd,
+        latency_ms=result.latency_ms,
+    )
+
     return result
 
 
@@ -338,7 +380,7 @@ async def route_preview(
     user: CurrentUser,
     db: DbSession,
 ) -> RouteResponse:
-    """Classify without persisting — the routing spike, now authenticated.
+    """Classify without persisting -- the routing spike, now authenticated.
 
     Uses the org's taxonomy when available; falls back to DEFAULT_TEAMS.
     """
@@ -348,3 +390,220 @@ async def route_preview(
         org_taxonomy = {t.name: (t.description or t.name) for t in org_teams_list}
 
     return await route_ticket(payload, teams=org_taxonomy)
+
+
+# --------------------------------------------------------------------------- #
+# Week 5: related tickets
+# --------------------------------------------------------------------------- #
+
+_AGENT_ROLES = frozenset({"owner", "agent"})
+
+
+@router.get("/tickets/{ticket_id}/related", response_model=list[RelatedTicket])
+async def get_related_tickets(
+    ticket_id: UUID,
+    user: CurrentUser,
+    db: DbSession,
+    limit: int = Query(default=5, ge=1, le=20),
+    status_filter: str = Query(default="all", alias="status"),
+) -> list[RelatedTicket]:
+    """Return duplicate/related tickets for a ticket.
+
+    Requires owner or agent role; requesters receive 403.
+    Cross-org tickets return 404 (never 403 -- avoids UUID enumeration).
+
+    ``status=all`` searches both open and resolved tickets.
+    ``status=open`` restricts to open tickets only.
+    ``status=resolved`` restricts to resolved tickets only.
+    """
+    if user.role not in _AGENT_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only agents and owners can view related tickets",
+        )
+
+    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    if status_filter == "open":
+        statuses: tuple[str, ...] = ("open", "new", "pending")
+    elif status_filter == "resolved":
+        statuses = ("resolved", "closed")
+    else:
+        statuses = ("open", "new", "pending", "resolved", "closed")
+
+    return await find_related(
+        db,
+        org_id=user.org_id,
+        ticket=ticket,
+        statuses=statuses,
+        limit=limit,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Week 5: escalation
+# --------------------------------------------------------------------------- #
+
+_ESCALATE_PROMPT_TEMPLATE = (
+    "You are summarizing a support ticket for handoff to a human agent. "
+    "Be concise, factual, and do not invent details not present below.\n\n"
+    "TICKET SUBJECT: {subject}\n\n"
+    "TICKET BODY: {body}\n\n"
+    "ESCALATION REASON: {reason}\n\n"
+    "{note_section}"
+    "{suggestion_section}"
+    "Write a short handoff summary (3-5 sentences) covering:\n"
+    "1. What the customer needs.\n"
+    "2. What was attempted (if any AI suggestion was generated).\n"
+    "3. Why it is being escalated.\n"
+    "4. A suggested next step for the human agent."
+)
+
+_FALLBACK_SUMMARY = (
+    "This ticket has been escalated for human review. "
+    "Please examine the ticket history and assist the customer directly."
+)
+
+
+async def _build_escalation_summary(
+    ticket: TicketModel,
+    reason: str,
+    note: str | None,
+    latest_suggestion_status: str | None,
+    latest_groundedness: float | None,
+) -> str:
+    """Generate a handoff summary using the generation provider.
+
+    Returns the generated summary, or a deterministic fallback on failure.
+    Never raises.
+    """
+    note_section = f"AGENT NOTE: {note}\n\n" if note else ""
+    if latest_suggestion_status is not None:
+        g_str = f"{latest_groundedness:.2f}" if latest_groundedness is not None else "N/A"
+        suggestion_section = (
+            f"LAST AI SUGGESTION: status={latest_suggestion_status}, "
+            f"groundedness={g_str}\n\n"
+        )
+    else:
+        suggestion_section = "LAST AI SUGGESTION: none generated yet\n\n"
+
+    prompt = _ESCALATE_PROMPT_TEMPLATE.format(
+        subject=ticket.subject,
+        body=ticket.body[:2000],
+        reason=reason,
+        note_section=note_section,
+        suggestion_section=suggestion_section,
+    )
+
+    try:
+        gen_provider = get_generation_provider()
+        result = await gen_provider.answer(question=prompt, context_chunks=[])
+        if result.answer and result.answer.strip():
+            return result.answer.strip()
+    except Exception as exc:
+        logger.warning("escalation: summary generation failed (%s); using fallback", exc)
+
+    return _FALLBACK_SUMMARY
+
+
+@router.post(
+    "/tickets/{ticket_id}/escalate",
+    response_model=EscalateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def escalate_ticket(
+    ticket_id: UUID,
+    payload: EscalateRequest,
+    user: CurrentUser,
+    db: DbSession,
+) -> EscalateResponse:
+    """Escalate a ticket to a human agent.
+
+    Requires owner or agent role. Requesters receive 403.
+    Cross-org tickets return 404.
+
+    - Generates a handoff summary (falls back gracefully on provider error).
+    - Persists the summary as an internal TicketMessage (not visible to requesters).
+    - Inserts the escalation row.
+    - Sets ticket.status = "escalated".
+    """
+    if user.role not in _AGENT_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only agents and owners can escalate tickets",
+        )
+
+    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    # Look up the latest suggestion for context in the summary.
+    suggestion_rows = await suggestions_repo.list_for_ticket(
+        db, org_id=user.org_id, ticket_id=ticket.id
+    )
+    latest_sugg_status: str | None = None
+    latest_groundedness: float | None = None
+    if suggestion_rows:
+        latest = suggestion_rows[0]  # newest first
+        latest_sugg_status = latest.status
+        latest_groundedness = latest.groundedness
+
+    # Look up latest routing confidence for the escalation row.
+    confidence = await tickets_repo.latest_confidence(
+        db, org_id=user.org_id, ticket_id=ticket.id
+    )
+
+    # Generate (or fall back to) the handoff summary. Never raises.
+    summary = await _build_escalation_summary(
+        ticket,
+        reason=payload.reason.value,
+        note=payload.note,
+        latest_suggestion_status=latest_sugg_status,
+        latest_groundedness=latest_groundedness,
+    )
+
+    # Persist the summary as an internal message so agents see it but requesters don't.
+    await tickets_repo.create_message(
+        db,
+        org_id=user.org_id,
+        ticket_id=ticket.id,
+        author_id=user.id,
+        role=user.role,
+        body=summary,
+        is_internal=True,
+    )
+
+    # Compute SLA due date.
+    settings = get_settings()
+    sla_due_at = datetime.now(UTC) + timedelta(hours=settings.escalation_sla_hours)
+
+    # Insert escalation row.
+    escalation = await escalations_repo.create_escalation(
+        db,
+        org_id=user.org_id,
+        ticket_id=ticket.id,
+        reason=payload.reason.value,
+        confidence=confidence,
+        assigned_to=ticket.assignee_id,
+        sla_due_at=sla_due_at,
+    )
+
+    # Update ticket status.
+    ticket.status = "escalated"
+    await db.flush()
+
+    return EscalateResponse(
+        escalation=EscalationRead(
+            id=escalation.id,
+            ticket_id=escalation.ticket_id,
+            org_id=escalation.org_id,
+            reason=escalation.reason,
+            confidence=escalation.confidence,
+            assigned_to=escalation.assigned_to,
+            sla_due_at=escalation.sla_due_at,
+            created_at=escalation.created_at,
+        ),
+        summary=summary,
+    )

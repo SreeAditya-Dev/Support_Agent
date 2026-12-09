@@ -29,6 +29,8 @@ import { cn } from "@/lib/utils";
 
 import { TicketStatusBadge } from "@/components/ticket-status-badge";
 import { SuggestionPanel } from "@/components/suggestion-panel";
+import { RelatedTickets } from "@/components/related-tickets";
+import { EscalatePanel } from "@/components/escalate-panel";
 
 const STATUSES: TicketStatus[] = [
   "new",
@@ -48,12 +50,15 @@ export function TicketDetailPanel({
   teams,
   isInternal,
   onChanged,
+  onOpenTicket,
 }: {
   ticketId: string | null;
   teams: Team[];
   isInternal: boolean;
   /** Called after any write so the list can refresh (status/team changes). */
   onChanged: () => void;
+  /** Jump to another ticket from the related list. */
+  onOpenTicket?: (ticketId: string) => void;
 }) {
   const router = useRouter();
   const { refresh } = useAuth();
@@ -305,10 +310,22 @@ export function TicketDetailPanel({
           )}
 
           {isInternal && (
+            <RelatedTickets ticketId={ticket.id} onOpenTicket={onOpenTicket} />
+          )}
+
+          {isInternal && (
             <SuggestionPanel
               ticketId={ticket.id}
               suggestions={ticket.suggestions ?? []}
               onChanged={() => void load({ quiet: true })}
+            />
+          )}
+
+          {isInternal && (
+            <EscalatePanel
+              ticketId={ticket.id}
+              alreadyEscalated={ticket.status === "escalated"}
+              onDone={() => void load({ quiet: true })}
             />
           )}
 

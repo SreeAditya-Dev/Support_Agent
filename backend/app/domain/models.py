@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for the core schema (Weeks 1–2).
+"""SQLAlchemy 2.0 ORM models for the core schema (Weeks 1–5).
 
 These mirror `backend/scripts/init_db.py` column-for-column (that script is the
 schema source of truth until Alembic owns it). Do not rename columns or change
@@ -405,6 +405,87 @@ class ModelCall(Base):
         Numeric(12, 8), nullable=False, default=Decimal("0"), server_default=text("0")
     )
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Week 5: escalations + feedback
+# --------------------------------------------------------------------------- #
+
+class Escalation(Base):
+    """Handoff record — one row per escalation event for a ticket.
+
+    `reason` is a free-text code from the fixed vocabulary in the API schema.
+    `confidence` is copied from the latest routing decision at escalation time
+    (None when the ticket was never routed).
+    `assigned_to` is the agent the ticket is handed to (defaults to ticket.assignee_id).
+    `sla_due_at` is computed from Settings.escalation_sla_hours at creation time.
+    """
+
+    __tablename__ = "escalations"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class Feedback(Base):
+    """Agent feedback row — written on every accept, edit, or reject.
+
+    `action` is one of: 'accept', 'edit', 'reject'.
+    `reason_code` is set for reject actions (matches RejectReasonCode enum).
+    `actor_id` references the agent who performed the action.
+    `suggestion_id` links to the specific AI draft being rated (nullable
+    because feedback may in future be attached to non-suggestion actions).
+    """
+
+    __tablename__ = "feedback"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False
+    )
+    suggestion_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("suggestions.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )

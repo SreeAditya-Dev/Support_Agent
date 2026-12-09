@@ -9,6 +9,7 @@ import {
   type RoutingAnalytics,
   type RoutingBand,
 } from "@/lib/api";
+import { CostAnalyticsPanel } from "@/components/cost-analytics";
 import { useAuth } from "@/lib/auth-context";
 import { buttonSubtle, card, label, select } from "@/lib/classes";
 
@@ -361,6 +362,10 @@ export function RoutingAnalyticsPanel() {
           </p>
         </>
       )}
+
+      <div className="mt-8">
+        <CostAnalyticsPanel windowFrom={from} />
+      </div>
     </section>
   );
 }

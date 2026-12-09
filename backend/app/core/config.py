@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     min_in_scope: float = 0.80
     groundedness_threshold: float = 0.85
 
+    # ---------- escalation ----------
+    escalation_sla_hours: int = 8
+
     @property
     def is_dev(self) -> bool:
         return self.app_env == "development"

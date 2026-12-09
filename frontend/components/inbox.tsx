@@ -185,6 +185,7 @@ export function Inbox() {
           teams={isInternal ? teams : []}
           isInternal={Boolean(isInternal)}
           onChanged={reloadList}
+          onOpenTicket={setSelectedId}
         />
       </div>
     </main>

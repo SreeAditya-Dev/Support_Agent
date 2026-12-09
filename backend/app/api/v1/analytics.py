@@ -1,15 +1,13 @@
-"""Routing analytics endpoint (Week 3).
+"""Analytics endpoints (Weeks 3 and 5).
 
-GET /analytics/routing — owner/agent only, org-scoped, optional time window.
+GET /analytics/routing -- owner/agent only, org-scoped, optional time window.
+GET /analytics/costs  -- owner/agent only, org-scoped, optional time window.
 
-Everything except the latency percentile is aggregated in SQL: the endpoint runs
-on every dashboard load, so hydrating one ORM row per decision would not scale
-past a few thousand tickets. The band lives in the `probabilities` JSONB, read
-with `->>` so the grouping stays in the database.
+Everything is aggregated in SQL: the endpoints run on dashboard load, so
+hydrating one ORM row per decision/call would not scale.
 
-p95 uses the nearest-rank method over the `latency_ms` column only — a narrow
-integer column rather than whole rows — which keeps the portability of doing the
-percentile in Python without the memory cost.
+p95 uses the nearest-rank method over the `latency_ms` column only -- a narrow
+integer column rather than whole rows.
 """
 
 from __future__ import annotations
@@ -23,8 +21,10 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import Select, func, select
 
 from app.api.deps import CurrentUser, DbSession
-from app.domain.models import RoutingDecision, Ticket
+from app.domain.models import ModelCall, RoutingDecision, Ticket
 from app.domain.schemas import (
+    CostAnalyticsResponse,
+    CostBreakdownItem,
     RoutingAnalyticsResponse,
     RoutingBandCounts,
     RoutingTeamStat,
@@ -162,6 +162,126 @@ async def routing_analytics(
         total_cost_usd=round(total_cost, 8),
         cost_per_1k=round(cost_per_1k, 6),
         by_team=by_team,
+        window={
+            "from": from_.isoformat() if from_ is not None else None,
+            "to": to.isoformat() if to is not None else None,
+        },
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Cost analytics (Week 5)
+# --------------------------------------------------------------------------- #
+
+@router.get("/analytics/costs", response_model=CostAnalyticsResponse)
+async def cost_analytics(
+    user: CurrentUser,
+    db: DbSession,
+    from_: datetime | None = Query(default=None, alias="from"),  # noqa: B008
+    to: datetime | None = Query(default=None),  # noqa: B008
+) -> CostAnalyticsResponse:
+    """Cost per ticket, per model, per purpose analytics.
+
+    Scoped to the caller's org; requesters receive 403.
+    ``cost_per_ticket`` is null (not 0) when no model calls have a ticket_id.
+    """
+    if user.role == REQUESTER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cost analytics are only available to agents and owners",
+        )
+
+    def _scoped(stmt: Any) -> Any:
+        stmt = stmt.where(ModelCall.org_id == user.org_id)
+        if from_ is not None:
+            stmt = stmt.where(ModelCall.created_at >= from_)
+        if to is not None:
+            stmt = stmt.where(ModelCall.created_at <= to)
+        return stmt
+
+    # Total cost + distinct tickets with any call.
+    totals = (
+        await db.execute(
+            _scoped(
+                select(
+                    func.sum(ModelCall.cost_usd),
+                    func.count(func.distinct(ModelCall.ticket_id)).filter(
+                        ModelCall.ticket_id.is_not(None)
+                    ),
+                    func.count(ModelCall.id),
+                ).select_from(ModelCall)
+            )
+        )
+    ).one()
+
+    total_cost = float(totals[0] or Decimal("0"))
+    distinct_tickets = int(totals[1] or 0)
+    total_calls = int(totals[2] or 0)
+    cost_per_ticket: float | None = (total_cost / distinct_tickets) if distinct_tickets else None
+
+    # By purpose breakdown.
+    purpose_rows = (
+        await db.execute(
+            _scoped(
+                select(
+                    ModelCall.purpose,
+                    func.count(ModelCall.id),
+                    func.sum(ModelCall.input_tokens),
+                    func.sum(ModelCall.output_tokens),
+                    func.sum(ModelCall.cost_usd),
+                ).select_from(ModelCall)
+            )
+            .group_by(ModelCall.purpose)
+            .order_by(func.sum(ModelCall.cost_usd).desc())
+        )
+    ).all()
+
+    by_purpose = [
+        CostBreakdownItem(
+            label=str(row[0]),
+            calls=int(row[1] or 0),
+            input_tokens=int(row[2] or 0),
+            output_tokens=int(row[3] or 0),
+            cost_usd=float(row[4] or Decimal("0")),
+        )
+        for row in purpose_rows
+    ]
+
+    # By model breakdown.
+    model_rows = (
+        await db.execute(
+            _scoped(
+                select(
+                    ModelCall.model,
+                    func.count(ModelCall.id),
+                    func.sum(ModelCall.input_tokens),
+                    func.sum(ModelCall.output_tokens),
+                    func.sum(ModelCall.cost_usd),
+                ).select_from(ModelCall)
+            )
+            .group_by(ModelCall.model)
+            .order_by(func.sum(ModelCall.cost_usd).desc())
+        )
+    ).all()
+
+    by_model = [
+        CostBreakdownItem(
+            label=str(row[0]),
+            calls=int(row[1] or 0),
+            input_tokens=int(row[2] or 0),
+            output_tokens=int(row[3] or 0),
+            cost_usd=float(row[4] or Decimal("0")),
+        )
+        for row in model_rows
+    ]
+
+    return CostAnalyticsResponse(
+        total_cost_usd=round(total_cost, 8),
+        total_calls=total_calls,
+        tickets_with_calls=distinct_tickets,
+        cost_per_ticket=round(cost_per_ticket, 8) if cost_per_ticket is not None else None,
+        by_purpose=by_purpose,
+        by_model=by_model,
         window={
             "from": from_.isoformat() if from_ is not None else None,
             "to": to.isoformat() if to is not None else None,

@@ -1,28 +1,27 @@
 """Hybrid retrieval: pgvector cosine + Postgres full-text, fused with RRF.
 
-Design (PLAN §6.2), scoped down to what Week 2 accepts:
+Design (PLAN section 6.2), scoped down to what Week 2 accepts:
 
-1. **Candidates** — vector top 30 (HNSW, `vector_cosine_ops`) and full-text top
-   30 (GIN on the generated `tsv`), both filtered by `org_id`, `status='ready'`,
-   product/version/locale **inside** the SQL. Filters are never applied after
+1. Candidates -- vector top 30 (HNSW, vector_cosine_ops) and full-text top
+   30 (GIN on the generated tsv), both filtered by org_id, status='ready',
+   product/version/locale inside the SQL. Filters are never applied after
    ranking, so a foreign or non-ready document cannot be surfaced.
-2. **Fusion** — Reciprocal Rank Fusion with `k=60`:
-   `score(d) = Σ 1 / (k + rank_i(d))` over the lists that contain `d`. RRF needs
-   no score normalization, which is exactly why it survives mixing a cosine
-   similarity with a `ts_rank_cd` value that live on different scales.
-3. **Diversity** — a per-document cap (default 3) so one long article cannot
-   fill the result set (PLAN §6.2 "Diversity").
+2. Fusion -- Reciprocal Rank Fusion with k=60:
+   score(d) = sum 1 / (k + rank_i(d)) over the lists that contain d. RRF
+   needs no score normalization, which is exactly why it survives mixing a
+   cosine similarity with a ts_rank_cd value on different scales.
+3. Diversity -- a per-document cap (default 3) so one long article cannot
+   fill the result set (PLAN section 6.2 "Diversity").
 
-Deferred: the multilingual cross-encoder reranker (`bge-reranker-v2-m3`) over
-the top 20 → top 6, and the LLM query rewrite. Both are P1 in PLAN §6.2 and RRF
-is sufficient for the Week-2 acceptance test ("search returns relevant chunks
-with filters"). When the reranker lands it takes `fused` and re-orders it; it
-does not change the candidate queries or the filters.
+Week 5: accepts optional ticket_id so the embedding call is recorded in
+model_calls for cost tracking.  Also accepts optional session for recording
+(the session is already required by signature; ticket_id is the new addition).
 """
 
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -112,6 +111,20 @@ def apply_document_cap(
     return kept
 
 
+def _provider_name(model: str) -> str:
+    """Infer short provider name from model identifier."""
+    model_lower = model.lower()
+    if "nvidia" in model_lower or "nemotron" in model_lower:
+        return "nvidia"
+    if "claude" in model_lower or "anthropic" in model_lower:
+        return "anthropic"
+    if "gemini" in model_lower:
+        return "gemini"
+    if "fake" in model_lower:
+        return "fake"
+    return model_lower.split("-")[0] if "-" in model_lower else model_lower
+
+
 # --------------------------------------------------------------------------- #
 # search
 # --------------------------------------------------------------------------- #
@@ -125,15 +138,39 @@ async def search(
     version: str | None = None,
     locale: str | None = None,
     max_per_document: int = DEFAULT_MAX_PER_DOCUMENT,
+    ticket_id: UUID | None = None,
 ) -> list[RetrievedChunk]:
-    """Hybrid search for one tenant. Returns at most `top_k` chunks."""
+    """Hybrid search for one tenant. Returns at most `top_k` chunks.
+
+    When ``ticket_id`` is provided the embedding call is recorded in
+    model_calls for cost tracking (Week 5 cost ledger gap closure).
+    """
     text = query.strip()
     if not text:
         return []
 
     provider = get_embedding_provider()
-    # `query` for search — never `passage` here.
-    embedding = (await provider.embed([text], input_type="query")).vectors[0]
+    # `query` for search -- never `passage` here.
+    t0 = time.perf_counter()
+    embed_result = await provider.embed([text], input_type="query")
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+    embedding = embed_result.vectors[0]
+
+    # Record the embedding call when we have a ticket context.
+    if ticket_id is not None:
+        from app.repositories import model_calls as mc_repo  # local to avoid circular import
+        await mc_repo.record(
+            session,
+            org_id=org_id,
+            ticket_id=ticket_id,
+            purpose="embedding",
+            provider=_provider_name(embed_result.model),
+            model=embed_result.model,
+            input_tokens=embed_result.input_tokens,
+            output_tokens=0,
+            cost_usd=embed_result.cost_usd,
+            latency_ms=latency_ms,
+        )
 
     vector_hits = await kb_repo.vector_candidates(
         session,

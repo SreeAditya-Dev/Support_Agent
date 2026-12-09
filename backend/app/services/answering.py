@@ -189,6 +189,7 @@ async def suggest(
         org_id=org_id,
         query=query,
         top_k=settings.retrieval_top_k,
+        ticket_id=ticket.id,
     )
 
     if not chunks:

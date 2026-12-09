@@ -173,6 +173,33 @@ SCHEMA_STATEMENTS = [
         created_at    timestamptz NOT NULL DEFAULT now()
     )
     """,
+    # ---------------------------------------------------------------- escalations
+    """
+    CREATE TABLE IF NOT EXISTS escalations (
+        id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id      uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        ticket_id   uuid NOT NULL REFERENCES tickets (id) ON DELETE CASCADE,
+        reason      text NOT NULL,
+        confidence  real,
+        assigned_to uuid REFERENCES users (id) ON DELETE SET NULL,
+        sla_due_at  timestamptz,
+        created_at  timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    # ------------------------------------------------------------------ feedback
+    """
+    CREATE TABLE IF NOT EXISTS feedback (
+        id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id        uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        ticket_id     uuid NOT NULL REFERENCES tickets (id) ON DELETE CASCADE,
+        suggestion_id uuid REFERENCES suggestions (id) ON DELETE SET NULL,
+        actor_id      uuid REFERENCES users (id) ON DELETE SET NULL,
+        action        text NOT NULL,
+        reason_code   text,
+        comment       text,
+        created_at    timestamptz NOT NULL DEFAULT now()
+    )
+    """,
     # ------------------------------------------------------------------ indexes
     "CREATE INDEX IF NOT EXISTS ix_users_org ON users (org_id)",
     "CREATE INDEX IF NOT EXISTS ix_tickets_org_status_created ON tickets (org_id, status, created_at DESC)",
@@ -183,6 +210,11 @@ SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS ix_routing_decisions_ticket ON routing_decisions (ticket_id)",
     "CREATE INDEX IF NOT EXISTS ix_suggestions_ticket ON suggestions (ticket_id)",
     "CREATE INDEX IF NOT EXISTS ix_model_calls_org_created ON model_calls (org_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_escalations_ticket ON escalations (ticket_id)",
+    "CREATE INDEX IF NOT EXISTS ix_escalations_org_created ON escalations (org_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_feedback_ticket ON feedback (ticket_id)",
+    "CREATE INDEX IF NOT EXISTS ix_feedback_suggestion ON feedback (suggestion_id)",
+    "CREATE INDEX IF NOT EXISTS ix_feedback_org_created ON feedback (org_id, created_at DESC)",
     # retrieval: HNSW for vectors, GIN for full-text
     """
     CREATE INDEX IF NOT EXISTS ix_kb_chunks_embedding
@@ -190,6 +222,12 @@ SCHEMA_STATEMENTS = [
         WITH (m = 16, ef_construction = 64)
     """,
     "CREATE INDEX IF NOT EXISTS ix_kb_chunks_tsv ON kb_chunks USING gin (tsv)",
+    # ticket dedupe: HNSW cosine search over ticket embeddings
+    """
+    CREATE INDEX IF NOT EXISTS ix_tickets_embedding_hnsw
+        ON tickets USING hnsw (embedding vector_cosine_ops)
+        WITH (m = 16, ef_construction = 64)
+    """,
 ]
 
 EXPECTED_TABLES = [
@@ -203,6 +241,8 @@ EXPECTED_TABLES = [
     "routing_decisions",
     "suggestions",
     "model_calls",
+    "escalations",
+    "feedback",
 ]
 
 

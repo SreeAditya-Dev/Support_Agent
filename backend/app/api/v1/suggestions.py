@@ -32,6 +32,7 @@ from app.domain.schemas import (
     RejectSuggestionRequest,
     SuggestionRead,
 )
+from app.repositories import feedback as feedback_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import tickets as tickets_repo
 from app.services.answering import _safe_suggest
@@ -238,6 +239,7 @@ async def accept_suggestion(
             detail="This suggestion has no answer to send. Edit it before accepting.",
         )
 
+    action = "edit" if edited_text is not None else "accept"
     suggestion.status = "accepted"
     suggestion.accepted_by = user.id
     suggestion.edited_answer = edited_text
@@ -253,6 +255,17 @@ async def accept_suggestion(
         role=user.role,
         body=final_text,
         is_internal=False,
+    )
+
+    # Record feedback row for the cost/quality loop.
+    # Retrieve org_id from the ticket (suggestions carry org_id directly).
+    await feedback_repo.create_feedback(
+        db,
+        org_id=suggestion.org_id,
+        ticket_id=suggestion.ticket_id,
+        suggestion_id=suggestion.id,
+        actor_id=user.id,
+        action=action,
     )
 
     return _suggestion_to_schema(suggestion)
@@ -299,4 +312,17 @@ async def reject_suggestion(
         payload.reason_code,
         payload.comment,
     )
+
+    # Record feedback row.
+    await feedback_repo.create_feedback(
+        db,
+        org_id=suggestion.org_id,
+        ticket_id=suggestion.ticket_id,
+        suggestion_id=suggestion.id,
+        actor_id=user.id,
+        action="reject",
+        reason_code=payload.reason_code.value,
+        comment=payload.comment,
+    )
+
     return _suggestion_to_schema(suggestion)

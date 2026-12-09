@@ -340,6 +340,8 @@ class TicketDetail(Ticket):
     messages: list[MessageRead] = Field(default_factory=list)
     routing: RoutingInfo | None = None
     suggestions: list[SuggestionRead] = Field(default_factory=list)
+    # Feedback rows, newest first. Only visible to agents/owners.
+    feedback: list[FeedbackRead] = Field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -386,11 +388,16 @@ class AcceptSuggestionRequest(BaseModel):
 
 
 class RejectReasonCode(StrEnum):
+    # Original five values -- the frontend already sends these; do not remove.
     inaccurate = "inaccurate"
     unsupported = "unsupported"
     too_vague = "too_vague"
     wrong_tone = "wrong_tone"
     other = "other"
+    # Week 5 additions (PLAN §6.7 vocabulary).
+    wrong_team = "wrong_team"
+    missing_context = "missing_context"
+    policy_risk = "policy_risk"
 
 
 class RejectSuggestionRequest(BaseModel):
@@ -427,5 +434,102 @@ class RoutingAnalyticsResponse(BaseModel):
     total_cost_usd: float
     cost_per_1k: float
     by_team: list[RoutingTeamStat]
+    window: dict[str, str | None]
+
+
+# --------------------------------------------------------------------------- #
+# Week 5: escalation, related tickets, feedback, cost analytics
+# --------------------------------------------------------------------------- #
+
+class EscalationReason(StrEnum):
+    insufficient_context = "insufficient_context"
+    low_confidence = "low_confidence"
+    policy_risk = "policy_risk"
+    customer_request = "customer_request"
+    complex_case = "complex_case"
+    other = "other"
+
+
+class EscalateRequest(BaseModel):
+    """Body for POST /tickets/{id}/escalate."""
+
+    reason: EscalationReason
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class EscalationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    ticket_id: UUID
+    org_id: UUID
+    reason: str
+    confidence: float | None
+    assigned_to: UUID | None
+    sla_due_at: datetime | None
+    created_at: datetime
+
+
+class EscalateResponse(BaseModel):
+    escalation: EscalationRead
+    # Handoff summary written as an internal TicketMessage.
+    summary: str
+
+
+class RelatedTicket(BaseModel):
+    """One entry in GET /tickets/{id}/related."""
+
+    ticket_id: UUID
+    subject: str
+    status: str
+    similarity: float
+    # True when the Decision provider confirmed same underlying problem.
+    verified: bool
+    # Accepted suggestion answer (preferred) or last public agent message,
+    # only populated for resolved tickets.
+    prior_resolution: str | None = None
+    # Citation chunk IDs from the accepted suggestion (may be empty).
+    citations: list[str] = Field(default_factory=list)
+    resolved_at: datetime | None = None
+
+
+class FeedbackRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    ticket_id: UUID
+    suggestion_id: UUID | None
+    actor_id: UUID | None
+    action: str
+    reason_code: str | None
+    comment: str | None
+    created_at: datetime
+
+
+# --------------------------------------------------------------------------- #
+# Cost analytics
+# --------------------------------------------------------------------------- #
+
+class CostBreakdownItem(BaseModel):
+    """One row in a by-purpose or by-model breakdown."""
+
+    label: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+
+
+class CostAnalyticsResponse(BaseModel):
+    """Response for GET /analytics/costs."""
+
+    total_cost_usd: float
+    total_calls: int
+    # Distinct tickets with at least one recorded call in the window.
+    tickets_with_calls: int
+    # None when there are no model_calls rows with a ticket_id in this org.
+    cost_per_ticket: float | None = None
+    by_purpose: list[CostBreakdownItem]
+    by_model: list[CostBreakdownItem]
     window: dict[str, str | None]
 
