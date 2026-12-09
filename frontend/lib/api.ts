@@ -802,17 +802,27 @@ export type Escalation = {
   summary: string;
 };
 
+/** Wire shape: the row nests under `escalation`, the summary sits beside it. */
+type EscalateWire = {
+  escalation: Omit<Escalation, "summary">;
+  summary: string;
+};
+
 /** Owner/agent only. Sets the ticket status to `escalated`. */
-export function escalateTicket(ticketId: string, input: EscalationInput) {
-  return request<Escalation>(`/api/v1/tickets/${ticketId}/escalate`, {
+export function escalateTicket(
+  ticketId: string,
+  input: EscalationInput,
+): Promise<Escalation> {
+  return request<EscalateWire>(`/api/v1/tickets/${ticketId}/escalate`, {
     method: "POST",
     body: { reason: input.reason, note: input.note || null },
-  });
+  }).then((wire) => ({ ...wire.escalation, summary: wire.summary }));
 }
 
 /** One row of a cost breakdown, keyed by `purpose` or by `model`. */
 export type CostBreakdownRow = {
-  key: string;
+  /** Purpose tag or model id, as recorded in `model_calls`. */
+  label: string;
   calls: number;
   input_tokens: number;
   output_tokens: number;

@@ -30,6 +30,7 @@ const PURPOSE_COPY: Record<string, string> = {
   embedding: "Embeddings",
   generation: "Answer drafts",
   groundedness: "Groundedness checks",
+  dedupe: "Duplicate checks",
 };
 
 function Breakdown({
@@ -81,9 +82,9 @@ function Breakdown({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.key} className="border-t border-line">
+            <tr key={row.label} className="border-t border-line">
               <td className="py-1 text-ink">
-                {labelFor ? labelFor(row.key) : row.key}
+                {labelFor ? labelFor(row.label) : row.label}
               </td>
               <td className="py-1 text-right tabular-nums text-ink-soft">
                 {row.calls}
