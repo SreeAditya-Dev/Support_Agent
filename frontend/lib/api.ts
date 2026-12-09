@@ -500,6 +500,49 @@ export function searchKb(input: KbSearchInput) {
   });
 }
 
+// --------------------------------------------------------------------------- //
+// analytics — routing health (PLAN.md §5.3, §12)
+// --------------------------------------------------------------------------- //
+/**
+ * Which threshold band a prediction landed in:
+ * `auto` (confident), `review` (route but flag), `human` (triage queue).
+ */
+export type RoutingBand = "auto" | "review" | "human";
+
+export type RoutingAnalyticsByTeam = {
+  team: string;
+  count: number;
+  avg_confidence: number | null;
+};
+
+export type RoutingAnalytics = {
+  total: number;
+  /** Counts per band; the three sum to `total`. */
+  bands: Record<RoutingBand, number>;
+  /** Share of decisions that did not auto-route (0–1). */
+  low_confidence_rate: number;
+  /** Null when no decision in the window carried a confidence. */
+  avg_confidence: number | null;
+  p95_latency_ms: number | null;
+  total_cost_usd: number;
+  cost_per_1k: number;
+  by_team: RoutingAnalyticsByTeam[];
+  window: { from: string | null; to: string | null };
+};
+
+export type RoutingAnalyticsParams = {
+  /** ISO timestamp; omit for no lower bound. */
+  from?: string;
+  /** ISO timestamp; omit for no upper bound. */
+  to?: string;
+};
+
+/** Owner/agent only on the API (requester -> 403). */
+export function getRoutingAnalytics(params: RoutingAnalyticsParams = {}) {
+  const query = buildQuery({ from: params.from, to: params.to });
+  return request<RoutingAnalytics>(`/api/v1/analytics/routing${query}`);
+}
+
 export function getHealth() {
   return request<{ status: string; app: string; version: string; env: string }>(
     "/api/v1/health",

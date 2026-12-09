@@ -138,11 +138,16 @@ export function Inbox() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* KB management is internal-only; requesters never see the link. */}
+          {/* KB + analytics are internal-only; requesters never see them. */}
           {isInternal && (
-            <Link href="/kb" className={buttonGhost}>
-              Knowledge base
-            </Link>
+            <>
+              <Link href="/kb" className={buttonGhost}>
+                Knowledge base
+              </Link>
+              <Link href="/analytics" className={buttonGhost}>
+                Analytics
+              </Link>
+            </>
           )}
 
           <button

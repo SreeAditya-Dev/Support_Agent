@@ -42,10 +42,13 @@ Cross-origin in dev: the API allows exactly `WEB_ORIGIN`
 | `/login` | public | Sign in, or register a new organization (first user = owner) |
 | `/` | session | Inbox: create ticket, filter list, read conversation, reply, close |
 | `/kb` | owner / agent | Knowledge base: ingest (paste, upload, URL), document status, reindex, hybrid search |
+| `/analytics` | owner / agent | Routing health: threshold-band mix, cost per 1k, p95 latency, per-team spread |
 
-`/kb` mirrors the API's RBAC: a requester sees an explanatory state with a
-link back to the inbox, and the **Knowledge base** link in the inbox header is
-only rendered for owners and agents.
+Both internal routes mirror the API's RBAC: a requester sees an explanatory
+state with a link back to the inbox, and the **Knowledge base** / **Analytics**
+links in the inbox header are only rendered for owners and agents. The guard and
+the shared chrome are `components/internal-guard.tsx` and
+`components/internal-shell.tsx`, so a new internal screen is two small files.
 
 ## Knowledge base UI (Week 2)
 
@@ -66,6 +69,20 @@ One admin screen, three sections:
    `top_k` (1–50) and `max_per_document` (1–20); renders the RRF score plus the
    per-retriever vector/full-text scores for each chunk.
 
+## Routing analytics (Week 3)
+
+`/analytics` reads `GET /api/v1/analytics/routing` with an optional `from`
+(ISO timestamp) selected by a window preset — 24h / 7d / 30d / all time.
+
+- Four stat cards: decision count, share **not** auto-routed, p95 latency (with
+  average confidence), and cost per 1,000 tickets.
+- **Threshold bands** — `auto` / `review` / `human`, rendered as proportional
+  bars. The bands come from the API, computed from confidence, the top-2 margin
+  and `in_scope` per PLAN §5.3; the UI never recomputes them.
+- **By predicted team** — count, average confidence and share per team.
+- An empty window renders an explanatory state rather than zeroed charts.
+- `avg_confidence` is nullable in the API; the table shows `—`, not `0.00`.
+
 ## Demo steps
 
 1. Start Postgres/Redis as configured in the root `.env`, then the API and `npm run dev`.
@@ -81,8 +98,8 @@ One admin screen, three sections:
 
 Agents/owners also get status, priority, and team selects in the detail panel.
 Open **Knowledge base** from the inbox header (owners/agents only) to ingest a
-document, watch its chunk count, and run a hybrid search. User/team admin and
-analytics are later weeks.
+document, watch its chunk count, and run a hybrid search. Open **Analytics** to
+see how routing is performing for the org. User/team admin is a later week.
 
 ## Layout
 
@@ -90,21 +107,25 @@ analytics are later weeks.
 app/
   layout.tsx          root shell + AuthProvider
   page.tsx            protected inbox (401 -> /login)
-  kb/page.tsx         owner/agent KB guard; requester gets a friendly notice
+  kb/page.tsx         owner/agent KB screen (InternalGuard + InternalShell)
+  analytics/page.tsx  owner/agent routing analytics (same guard + shell)
   login/page.tsx      auth screen
   globals.css         Tailwind v4 import + design tokens via @theme
 components/
   login-form.tsx      sign in / register (client)
-  inbox.tsx           list + detail layout, team fetch, sign out, KB link
+  inbox.tsx           list + detail layout, team fetch, sign out, internal links
   ticket-composer.tsx create-ticket form
   ticket-list.tsx     status/limit filters + selectable rows
   ticket-detail-panel.tsx  body, messages, reply, close, agent controls
   ticket-status-badge.tsx  status pill
-  kb-admin.tsx        KB header + ingest/documents/search layout, sign out
+  internal-guard.tsx  session + role gate for owner/agent routes
+  internal-shell.tsx  shared chrome: identity, internal nav, sign out
+  kb-admin.tsx        ingest/documents/search layout (no chrome of its own)
   kb-ingest.tsx       paste / upload / URL forms + success and error mapping
   kb-documents.tsx    status filter, chunk counts, reindex, source links
   kb-search.tsx       hybrid search form + RRF/vector/text score rendering
   kb-status-badge.tsx pending / ready / failed pill
+  routing-analytics.tsx  band mix, cost/latency stats, per-team table
 lib/
   api.ts              typed fetch wrappers (credentials: "include")
   auth-context.tsx    session provider: status, user, org, refresh(), signOut()
