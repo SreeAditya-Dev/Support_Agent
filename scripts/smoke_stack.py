@@ -211,6 +211,18 @@ def main() -> int:
                 ticket_route_body.get("team"),
             )
 
+            # Week 4: an org with an empty knowledge base must refuse, not
+            # hallucinate. This assertion holds for every provider because the
+            # pipeline short-circuits before the generator is ever called.
+            empty_kb = client.post(f"/api/v1/tickets/{created_id}/suggestions", json={})
+            empty_kb_body = payload(empty_kb)
+            print(
+                "POST /tickets/{id}/suggestions (empty KB) ->",
+                empty_kb.status_code,
+                empty_kb_body.get("status"),
+                f"answer={empty_kb_body.get('answer')!r}",
+            )
+
             # Week 2: one paste ingest + one hybrid search through the same
             # owner cookie session. Both persist rows in the configured DB.
             kb_ingest = client.post(
@@ -246,6 +258,28 @@ def main() -> int:
                 "POST /api/v1/kb/search      ->",
                 kb_search.status_code,
                 f"{len(kb_hits)} hit(s)",
+            )
+
+            # Week 4: with the KB populated the pipeline can actually answer. The
+            # status is provider-dependent — the fake generator is canned, so the
+            # honest assertion is that the endpoint persists a suggestion and the
+            # ticket detail carries both drafts. A refusal is a legitimate
+            # outcome, so it must not fail the run.
+            kb_suggestion = client.post(f"/api/v1/tickets/{created_id}/suggestions", json={})
+            kb_suggestion_body = payload(kb_suggestion)
+            print(
+                "POST /tickets/{id}/suggestions (with KB) ->",
+                kb_suggestion.status_code,
+                kb_suggestion_body.get("status"),
+            )
+
+            detail = client.get(f"/api/v1/tickets/{created_id}")
+            detail_body = payload(detail)
+            detail_suggestions = detail_body.get("suggestions") or []
+            print(
+                "GET  /tickets/{id}          ->",
+                detail.status_code,
+                f"{len(detail_suggestions)} suggestion(s)",
             )
 
             # Week 3: the ticket routed above wrote a routing decision, so the
@@ -292,6 +326,14 @@ def main() -> int:
             and kb_ingest_body.get("status") == "ready",
             "kb search returns hits": kb_search.status_code == 200
             and len(kb_hits) >= 1,
+            "empty KB refuses to answer": empty_kb.status_code == 201
+            and empty_kb_body.get("status") == "escalated"
+            and empty_kb_body.get("answer") is None,
+            "suggestion generation returns a row": kb_suggestion.status_code == 201
+            and kb_suggestion_body.get("status")
+            in {"pending", "escalated", "rejected", "accepted"},
+            "ticket detail carries suggestions": detail.status_code == 200
+            and len(detail_suggestions) >= 2,
             "analytics sees the routing decision": analytics.status_code == 200
             and analytics_body.get("total") == 1
             and sum(analytics_bands.values()) == 1,
