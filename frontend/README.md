@@ -69,6 +69,25 @@ One admin screen, three sections:
    `top_k` (1–50) and `max_per_document` (1–20); renders the RRF score plus the
    per-retriever vector/full-text scores for each chunk.
 
+## AI drafts (Week 4)
+
+The ticket detail panel carries a **Draft a reply** section for owners and agents.
+
+- `POST /tickets/{id}/suggestions?stream=true` is read with `streamSuggestion()`
+  in `lib/api.ts` — a hand-rolled SSE reader, because the shared `request()`
+  helper JSON-parses the body and this endpoint sends `text/event-stream`.
+- The stages (`retrieving` → `generating` → `validating`) arrive from the API as
+  they actually happen, so the copy in `STAGE_COPY` reflects real progress. The
+  API emits them from inside the pipeline; it does not run them on a timer.
+- A draft shows its status pill, confidence, groundedness and citation count.
+  `pending` can be accepted, edited first, or rejected with a reason code.
+  `escalated` means the pipeline refused — either the knowledge base had nothing
+  (no answer, no groundedness) or the draft failed the groundedness gate.
+- Accepting posts the final text as a public message from the accepting agent;
+  the requester never sees an unreviewed draft.
+- The Accept button stays disabled while the draft is empty, and the API returns
+  400 in the same case, so an empty draft can never be "sent" silently.
+
 ## Routing analytics (Week 3)
 
 `/analytics` reads `GET /api/v1/analytics/routing` with an optional `from`
@@ -97,6 +116,13 @@ One admin screen, three sections:
 7. Sign out returns to `/login`; reloading `/` now redirects again.
 
 Agents/owners also get status, priority, and team selects in the detail panel.
+Open a ticket as an owner/agent and press **Draft a reply** to run the RAG
+pipeline: the panel shows the retrieval/generation/validation stages as they
+happen, then the draft with its citation count and groundedness. Accept it as-is,
+edit it first, or reject it with a reason. Nothing reaches the requester until an
+agent accepts, and an empty knowledge base produces a refusal rather than an
+invented answer.
+
 Open **Knowledge base** from the inbox header (owners/agents only) to ingest a
 document, watch its chunk count, and run a hybrid search. Open **Analytics** to
 see how routing is performing for the org. User/team admin is a later week.
@@ -116,8 +142,9 @@ components/
   inbox.tsx           list + detail layout, team fetch, sign out, internal links
   ticket-composer.tsx create-ticket form
   ticket-list.tsx     status/limit filters + selectable rows
-  ticket-detail-panel.tsx  body, messages, reply, close, agent controls
+  ticket-detail-panel.tsx  body, messages, reply, close, agent controls, AI draft panel
   ticket-status-badge.tsx  status pill
+  suggestion-panel.tsx  AI draft: streaming stages, citations, edit-before-send, reject
   internal-guard.tsx  session + role gate for owner/agent routes
   internal-shell.tsx  shared chrome: identity, internal nav, sign out
   kb-admin.tsx        ingest/documents/search layout (no chrome of its own)

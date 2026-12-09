@@ -91,6 +91,8 @@ export type TicketDetail = Ticket & {
   resolved_at: string | null;
   messages: Message[];
   routing: RoutingInfo | null;
+  /** Week 4: drafts for this ticket, newest first. */
+  suggestions: Suggestion[];
 };
 
 export type Team = {
@@ -498,6 +500,179 @@ export function searchKb(input: KbSearchInput) {
       locale: input.locale || null,
     },
   });
+}
+
+// --------------------------------------------------------------------------- //
+// AI suggestions (Week 4) — owner/agent only on the API
+// --------------------------------------------------------------------------- //
+export type SuggestionStatus = "pending" | "accepted" | "rejected" | "escalated";
+
+/** Progress stages the SSE stream emits before the final suggestion. */
+export type SuggestionStage = "retrieving" | "generating" | "validating";
+
+export type RejectReason =
+  | "inaccurate"
+  | "unsupported"
+  | "too_vague"
+  | "wrong_tone"
+  | "other";
+
+export type Suggestion = {
+  id: string;
+  status: SuggestionStatus;
+  /** Null when the gate refused: insufficient context or unsupported claims. */
+  answer: string | null;
+  edited_answer: string | null;
+  /** Chunk ids the answer cites; empty when the gate refused. */
+  citations: string[];
+  confidence: number | null;
+  /**
+   * Probability the answer is supported by the retrieved context (0–1).
+   * Null on a refusal means nothing was retrieved; set on a refusal means the
+   * draft existed but failed the groundedness gate.
+   */
+  groundedness: number | null;
+  model: string | null;
+  accepted_by: string | null;
+  created_at: string;
+};
+
+export type SuggestionAcceptInput = {
+  /** Agent's edited answer; omit to accept verbatim. */
+  answer?: string;
+};
+
+export type SuggestionRejectInput = {
+  reasonCode: RejectReason;
+  comment?: string;
+};
+
+/** Non-streaming generation. Prefer `streamSuggestion` for the UI. */
+export function generateSuggestion(ticketId: string) {
+  return request<Suggestion>(`/api/v1/tickets/${ticketId}/suggestions`, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function acceptSuggestion(
+  suggestionId: string,
+  input: SuggestionAcceptInput = {},
+) {
+  return request<Suggestion>(`/api/v1/suggestions/${suggestionId}/accept`, {
+    method: "POST",
+    body: { answer: input.answer ?? null },
+  });
+}
+
+export function rejectSuggestion(
+  suggestionId: string,
+  input: SuggestionRejectInput,
+) {
+  return request<Suggestion>(`/api/v1/suggestions/${suggestionId}/reject`, {
+    method: "POST",
+    body: {
+      reason_code: input.reasonCode,
+      comment: input.comment || null,
+    },
+  });
+}
+
+/**
+ * Streaming generation over Server-Sent Events.
+ *
+ * `request()` cannot be reused: it JSON-parses the body, while this endpoint
+ * sends `text/event-stream`. `onStage` fires for each progress event so the UI
+ * can show "retrieving / generating / validating" instead of a blank wait.
+ */
+export async function streamSuggestion(
+  ticketId: string,
+  options: {
+    onStage?: (stage: SuggestionStage) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<Suggestion> {
+  const response = await fetch(
+    `${API_URL}/api/v1/tickets/${ticketId}/suggestions?stream=true`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { Accept: "text/event-stream" },
+      signal: options.signal,
+    },
+  );
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new ApiError(detail || response.statusText, response.status);
+  }
+  if (!response.body) {
+    throw new ApiError("The stream could not be opened.", 0);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let final: Suggestion | null = null;
+
+  // Parse `event:`/`data:` frames as they arrive; a frame ends at a blank line.
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let split: number;
+    while ((split = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+
+      let event = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) continue;
+
+      const payloadText = dataLines.join("\n");
+      if (event === "status") {
+        const stage = parseStage(payloadText);
+        if (stage) options.onStage?.(stage);
+      } else if (event === "suggestion") {
+        final = JSON.parse(payloadText) as Suggestion;
+      } else if (event === "error") {
+        throw new ApiError(payloadText, 0);
+      }
+    }
+  }
+
+  if (!final) {
+    throw new ApiError("The stream ended without a suggestion.", 0);
+  }
+  return final;
+}
+
+function parseStage(raw: string): SuggestionStage | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const stage =
+      typeof parsed === "string"
+        ? parsed
+        : typeof parsed === "object" && parsed !== null && "stage" in parsed
+          ? String((parsed as { stage: unknown }).stage)
+          : null;
+    return stage === "retrieving" ||
+      stage === "generating" ||
+      stage === "validating"
+      ? stage
+      : null;
+  } catch {
+    // Some servers send the stage as a bare string rather than JSON.
+    const bare = raw.replace(/^"|"$/g, "");
+    return bare === "retrieving" || bare === "generating" || bare === "validating"
+      ? bare
+      : null;
+  }
 }
 
 // --------------------------------------------------------------------------- //

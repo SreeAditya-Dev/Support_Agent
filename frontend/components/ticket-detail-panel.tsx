@@ -28,6 +28,7 @@ import { formatDate, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { TicketStatusBadge } from "@/components/ticket-status-badge";
+import { SuggestionPanel } from "@/components/suggestion-panel";
 
 const STATUSES: TicketStatus[] = [
   "new",
@@ -301,6 +302,14 @@ export function TicketDetailPanel({
                 </select>
               </div>
             </div>
+          )}
+
+          {isInternal && (
+            <SuggestionPanel
+              ticketId={ticket.id}
+              suggestions={ticket.suggestions ?? []}
+              onChanged={() => void load({ quiet: true })}
+            />
           )}
 
           <div>
