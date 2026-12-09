@@ -199,6 +199,18 @@ def main() -> int:
                 f"{len(listed)} ticket(s)",
             )
 
+            # Week 3: `/route/preview` above is stateless by design, so this is
+            # the call that actually writes a `routing_decisions` row.
+            created_id = created_body.get("id")
+            ticket_route = client.post(f"/api/v1/tickets/{created_id}/route")
+            ticket_route_body = payload(ticket_route)
+            print(
+                "POST /tickets/{id}/route    ->",
+                ticket_route.status_code,
+                ticket_route_body.get("decision"),
+                ticket_route_body.get("team"),
+            )
+
             # Week 2: one paste ingest + one hybrid search through the same
             # owner cookie session. Both persist rows in the configured DB.
             kb_ingest = client.post(
@@ -236,6 +248,18 @@ def main() -> int:
                 f"{len(kb_hits)} hit(s)",
             )
 
+            # Week 3: the ticket routed above wrote a routing decision, so the
+            # analytics endpoint must see exactly one decision in this org.
+            analytics = client.get("/api/v1/analytics/routing")
+            analytics_body = payload(analytics)
+            analytics_bands = analytics_body.get("bands") or {}
+            print(
+                "GET  /api/v1/analytics/routing ->",
+                analytics.status_code,
+                f"{analytics_body.get('total')} decision(s)",
+                analytics_bands,
+            )
+
             logged_out = client.post("/api/v1/auth/logout")
             after_logout = client.get("/api/v1/me")
             print(
@@ -261,11 +285,16 @@ def main() -> int:
             and routed_body.get("team") == "billing",
             "ticket created and listed": created.status_code == 201
             and created_body.get("id") in listed_ids,
+            "ticket routes into a band": ticket_route.status_code == 200
+            and ticket_route_body.get("decision") in {"auto", "review", "human"},
             "kb ingest creates chunks": kb_ingest.status_code in (200, 201)
             and kb_ingest_body.get("chunk_count", 0) >= 1
             and kb_ingest_body.get("status") == "ready",
             "kb search returns hits": kb_search.status_code == 200
             and len(kb_hits) >= 1,
+            "analytics sees the routing decision": analytics.status_code == 200
+            and analytics_body.get("total") == 1
+            and sum(analytics_bands.values()) == 1,
             "logout clears the session": logged_out.status_code == 204
             and after_logout.status_code == 401,
         }
