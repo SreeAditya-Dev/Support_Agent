@@ -21,6 +21,7 @@ from app.domain.schemas import (
     RouteRequest,
     RouteResponse,
     RoutingInfo,
+    SuggestionRead,
     Ticket,
     TicketChannel,
     TicketCreate,
@@ -30,6 +31,7 @@ from app.domain.schemas import (
     TicketStatus,
 )
 from app.repositories import routing as routing_repo
+from app.repositories import suggestions as suggestions_repo
 from app.repositories import teams as teams_repo
 from app.repositories import tickets as tickets_repo
 from app.repositories import users as users_repo
@@ -78,6 +80,9 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
     decision = await routing_repo.latest_for_ticket(
         db, org_id=user.org_id, ticket_id=ticket.id
     )
+    suggestion_rows = await suggestions_repo.list_for_ticket(
+        db, org_id=user.org_id, ticket_id=ticket.id
+    )
 
     return TicketDetail(
         **_ticket_read(ticket, team_name, confidence).model_dump(),
@@ -98,6 +103,7 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
             if decision is not None
             else None
         ),
+        suggestions=[SuggestionRead.model_validate(s) for s in suggestion_rows],
     )
 
 

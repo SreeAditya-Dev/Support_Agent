@@ -339,6 +339,65 @@ class TicketDetail(Ticket):
     resolved_at: datetime | None = None
     messages: list[MessageRead] = Field(default_factory=list)
     routing: RoutingInfo | None = None
+    suggestions: list[SuggestionRead] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- #
+# suggestions
+# --------------------------------------------------------------------------- #
+
+class SuggestionStatus(StrEnum):
+    pending = "pending"
+    accepted = "accepted"
+    rejected = "rejected"
+    escalated = "escalated"
+
+
+class SuggestionRead(BaseModel):
+    """Suggestion summary included in TicketDetail.suggestions."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    status: SuggestionStatus
+    answer: str | None
+    edited_answer: str | None
+    citations: list[str] = Field(default_factory=list)
+    confidence: float | None
+    groundedness: float | None
+    model: str | None
+    accepted_by: UUID | None
+    created_at: datetime
+
+
+class GenerateSuggestionRequest(BaseModel):
+    """Body for POST /tickets/{ticket_id}/suggestions (may be empty)."""
+
+    pass
+
+
+class AcceptSuggestionRequest(BaseModel):
+    """Body for POST /suggestions/{suggestion_id}/accept."""
+
+    answer: str | None = Field(
+        default=None,
+        description="Edited answer text; omit to accept the original answer.",
+    )
+
+
+class RejectReasonCode(StrEnum):
+    inaccurate = "inaccurate"
+    unsupported = "unsupported"
+    too_vague = "too_vague"
+    wrong_tone = "wrong_tone"
+    other = "other"
+
+
+class RejectSuggestionRequest(BaseModel):
+    """Body for POST /suggestions/{suggestion_id}/reject."""
+
+    reason_code: RejectReasonCode
+    comment: str | None = Field(default=None, max_length=2000)
 
 
 # --------------------------------------------------------------------------- #
