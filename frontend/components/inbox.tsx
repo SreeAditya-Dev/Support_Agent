@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
@@ -136,14 +137,23 @@ export function Inbox() {
           </p>
         </div>
 
-        <button
-          type="button"
-          className={buttonGhost}
-          onClick={() => void handleSignOut()}
-          disabled={signingOut}
-        >
-          {signingOut ? "Signing out…" : "Sign out"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* KB management is internal-only; requesters never see the link. */}
+          {isInternal && (
+            <Link href="/kb" className={buttonGhost}>
+              Knowledge base
+            </Link>
+          )}
+
+          <button
+            type="button"
+            className={buttonGhost}
+            onClick={() => void handleSignOut()}
+            disabled={signingOut}
+          >
+            {signingOut ? "Signing out…" : "Sign out"}
+          </button>
+        </div>
       </header>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)] lg:items-start">

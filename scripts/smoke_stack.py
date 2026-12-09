@@ -1,8 +1,8 @@
 """One-command full-stack smoke test.
 
-Boots the API (:8000) and the built web app (:3000), then proves the Week 1
-wiring end to end: CORS, cookie authentication, routing preview, and persisted
-tickets.
+Boots the API (:8000) and the built web app (:3000), then proves the Week 1–2
+wiring end to end: CORS, cookie authentication, routing preview, persisted
+tickets, and one KB paste ingest + hybrid search.
 
 Every ticket / route / KB endpoint now requires a session (httpOnly
 `td_session` cookie or a Bearer token), so this run **creates a throwaway
@@ -199,6 +199,43 @@ def main() -> int:
                 f"{len(listed)} ticket(s)",
             )
 
+            # Week 2: one paste ingest + one hybrid search through the same
+            # owner cookie session. Both persist rows in the configured DB.
+            kb_ingest = client.post(
+                "/api/v1/kb/documents",
+                json={
+                    "title": "Smoke stack refund policy",
+                    "content": (
+                        "# Refunds\n\nDuplicate charges are refunded within three "
+                        "business days once the billing team confirms the duplicate "
+                        "payment. Contact billing with the invoice number.\n"
+                    ),
+                    "product": "smoke",
+                    "locale": "en",
+                },
+            )
+            kb_ingest_body = payload(kb_ingest)
+            print(
+                "POST /api/v1/kb/documents   ->",
+                kb_ingest.status_code,
+                f"{kb_ingest_body.get('chunk_count')} chunk(s)",
+            )
+
+            kb_search = client.post(
+                "/api/v1/kb/search",
+                json={"query": "duplicate charge refund", "top_k": 5},
+            )
+            kb_hits = (
+                kb_search.json() if kb_search.status_code == 200 else []
+            )
+            if not isinstance(kb_hits, list):
+                kb_hits = []
+            print(
+                "POST /api/v1/kb/search      ->",
+                kb_search.status_code,
+                f"{len(kb_hits)} hit(s)",
+            )
+
             logged_out = client.post("/api/v1/auth/logout")
             after_logout = client.get("/api/v1/me")
             print(
@@ -224,6 +261,11 @@ def main() -> int:
             and routed_body.get("team") == "billing",
             "ticket created and listed": created.status_code == 201
             and created_body.get("id") in listed_ids,
+            "kb ingest creates chunks": kb_ingest.status_code in (200, 201)
+            and kb_ingest_body.get("chunk_count", 0) >= 1
+            and kb_ingest_body.get("status") == "ready",
+            "kb search returns hits": kb_search.status_code == 200
+            and len(kb_hits) >= 1,
             "logout clears the session": logged_out.status_code == 204
             and after_logout.status_code == 401,
         }

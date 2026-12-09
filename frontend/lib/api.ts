@@ -1,9 +1,12 @@
 /**
- * Typed client for the TriageDesk API (Week 1 surface).
+ * Typed client for the TriageDesk API (Week 1 + Week 2 surface).
  *
  * Every call sends `credentials: "include"` because the session lives in an
  * httpOnly `td_session` cookie set by the API origin. Tokens are never read or
  * stored by JavaScript; there is nothing in localStorage/sessionStorage.
+ *
+ * `request()` also accepts a `FormData` body (KB file upload): the browser must
+ * own the `Content-Type` header so it can append the multipart boundary.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -139,6 +142,102 @@ export type MessageCreateInput = {
 };
 
 // --------------------------------------------------------------------------- //
+// knowledge base (mirror backend/app/domain/schemas.py "knowledge base")
+// --------------------------------------------------------------------------- //
+export type KbSourceType = "text" | "markdown" | "pdf" | "html";
+
+export type KbDocumentStatus = "pending" | "ready" | "failed";
+
+/** Row shape returned by `GET /kb/documents`. */
+export type KbDocument = {
+  id: string;
+  title: string;
+  /** Backend stores this as a plain string; known values are `KbSourceType`. */
+  source_type: string;
+  source_url: string | null;
+  product: string | null;
+  version: string | null;
+  locale: string;
+  status: KbDocumentStatus;
+  content_hash: string | null;
+  updated_at: string;
+  chunk_count: number;
+};
+
+/** `POST /kb/documents`, `/kb/documents/upload`, `/kb/sources`. */
+export type KbIngestResult = {
+  document_id: string;
+  chunk_count: number;
+  embedding_model: string;
+  dimensions: number;
+  status: KbDocumentStatus;
+  source_type: KbSourceType;
+  /** True when an identical document already existed and nothing was written. */
+  reused: boolean;
+};
+
+/** `POST /kb/documents/{id}/reindex`. */
+export type KbReindexResult = {
+  document_id: string;
+  chunk_count: number;
+  embedding_model: string;
+  dimensions: number;
+};
+
+/** One fused retrieval result from `POST /kb/search`. */
+export type KbSearchHit = {
+  chunk_id: string;
+  /** Reciprocal Rank Fusion score — small numbers, not a probability. */
+  score: number;
+  text: string;
+  document_id: string | null;
+  document_title: string | null;
+  section_path: string | null;
+  chunk_index: number | null;
+  vector_score: number | null;
+  text_score: number | null;
+};
+
+export type KbDocumentListParams = {
+  status?: KbDocumentStatus;
+  limit?: number;
+};
+
+export type KbTextIngestInput = {
+  title: string;
+  content: string;
+  sourceUrl?: string | null;
+  product?: string | null;
+  version?: string | null;
+  locale?: string;
+};
+
+export type KbUploadInput = {
+  file: File;
+  title?: string | null;
+  product?: string | null;
+  version?: string | null;
+  locale?: string;
+};
+
+export type KbUrlIngestInput = {
+  url: string;
+  title?: string | null;
+  product?: string | null;
+  version?: string | null;
+  locale?: string;
+};
+
+export type KbSearchInput = {
+  query: string;
+  topK?: number;
+  maxPerDocument?: number;
+  product?: string | null;
+  version?: string | null;
+  locale?: string | null;
+};
+
+// --------------------------------------------------------------------------- //
 // errors
 // --------------------------------------------------------------------------- //
 export class ApiError extends Error {
@@ -198,8 +297,13 @@ async function request<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
   let payload: BodyInit | undefined;
 
   if (body !== undefined) {
-    finalHeaders.set("Content-Type", "application/json");
-    payload = JSON.stringify(body);
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      // Never set Content-Type here: the browser appends the multipart boundary.
+      payload = body;
+    } else {
+      finalHeaders.set("Content-Type", "application/json");
+      payload = JSON.stringify(body);
+    }
   }
 
   let response: Response;
@@ -321,6 +425,79 @@ export function addMessage(ticketId: string, input: MessageCreateInput) {
 // --------------------------------------------------------------------------- //
 export function listTeams() {
   return request<Team[]>("/api/v1/teams");
+}
+
+// --------------------------------------------------------------------------- //
+// knowledge base — owner/agent only on the API (requester -> 403)
+// --------------------------------------------------------------------------- //
+export function listKbDocuments(params: KbDocumentListParams = {}) {
+  const query = buildQuery({ status: params.status, limit: params.limit });
+  return request<KbDocument[]>(`/api/v1/kb/documents${query}`);
+}
+
+/** JSON paste path: Markdown/plain text body with client-supplied metadata. */
+export function ingestKbText(input: KbTextIngestInput) {
+  return request<KbIngestResult>("/api/v1/kb/documents", {
+    method: "POST",
+    body: {
+      title: input.title,
+      content: input.content,
+      source_url: input.sourceUrl ?? null,
+      product: input.product ?? null,
+      version: input.version ?? null,
+      locale: input.locale ?? "en",
+    },
+  });
+}
+
+/** Multipart upload (PDF/MD/TXT/HTML); the API caps bodies at 20 MB. */
+export function uploadKbDocument(input: KbUploadInput) {
+  const form = new FormData();
+  form.set("file", input.file);
+  if (input.title) form.set("title", input.title);
+  if (input.product) form.set("product", input.product);
+  if (input.version) form.set("version", input.version);
+  form.set("locale", input.locale ?? "en");
+
+  return request<KbIngestResult>("/api/v1/kb/documents/upload", {
+    method: "POST",
+    body: form,
+  });
+}
+
+/** Single public `http(s)` documentation page. No crawling, no JS rendering. */
+export function ingestKbUrl(input: KbUrlIngestInput) {
+  return request<KbIngestResult>("/api/v1/kb/sources", {
+    method: "POST",
+    body: {
+      url: input.url,
+      title: input.title || null,
+      product: input.product || null,
+      version: input.version || null,
+      locale: input.locale ?? "en",
+    },
+  });
+}
+
+export function reindexKbDocument(documentId: string) {
+  return request<KbReindexResult>(`/api/v1/kb/documents/${documentId}/reindex`, {
+    method: "POST",
+  });
+}
+
+/** Hybrid retrieval debug surface: pgvector + FTS → RRF, filters in SQL. */
+export function searchKb(input: KbSearchInput) {
+  return request<KbSearchHit[]>("/api/v1/kb/search", {
+    method: "POST",
+    body: {
+      query: input.query,
+      top_k: input.topK ?? 8,
+      max_per_document: input.maxPerDocument ?? 3,
+      product: input.product || null,
+      version: input.version || null,
+      locale: input.locale || null,
+    },
+  });
 }
 
 export function getHealth() {

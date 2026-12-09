@@ -14,7 +14,7 @@ npm run dev
 <http://localhost:3000>
 
 The backend must be running on <http://localhost:8000> (`uvicorn app.main:app --reload --port 8000`).
-Provider switches default to `fake`, so no external API keys are needed for the Week 1 slice.
+Provider switches default to `fake`, so no external API keys are needed for the Week 2 slice.
 
 ## Auth flow
 
@@ -41,6 +41,30 @@ Cross-origin in dev: the API allows exactly `WEB_ORIGIN`
 |---|---|---|
 | `/login` | public | Sign in, or register a new organization (first user = owner) |
 | `/` | session | Inbox: create ticket, filter list, read conversation, reply, close |
+| `/kb` | owner / agent | Knowledge base: ingest (paste, upload, URL), document status, reindex, hybrid search |
+
+`/kb` mirrors the API's RBAC: a requester sees an explanatory state with a
+link back to the inbox, and the **Knowledge base** link in the inbox header is
+only rendered for owners and agents.
+
+## Knowledge base UI (Week 2)
+
+One admin screen, three sections:
+
+1. **Ingest** — segmented Paste / Upload / URL forms sharing product, version
+   and locale metadata.
+   * Paste → `POST /api/v1/kb/documents` (JSON).
+   * Upload → `POST /api/v1/kb/documents/upload` (multipart; the browser sets
+     the boundary, so `lib/api.ts` skips `Content-Type` for `FormData`).
+   * URL → `POST /api/v1/kb/sources` (one public `http(s)` page).
+   Success shows the document id, chunk count, reused flag, source type and
+   embedding model; failures map 413 → too large, 415 → unsupported type,
+   400 → unsafe URL, 502 → fetch failed, 403 → role.
+2. **Documents** — `GET /api/v1/kb/documents?status=&limit=` with status filter,
+   chunk count, source URL and a per-row `POST /kb/documents/{id}/reindex`.
+3. **Search** — `POST /api/v1/kb/search` with product/version/locale filters,
+   `top_k` (1–50) and `max_per_document` (1–20); renders the RRF score plus the
+   per-retriever vector/full-text scores for each chunk.
 
 ## Demo steps
 
@@ -56,7 +80,9 @@ Cross-origin in dev: the API allows exactly `WEB_ORIGIN`
 7. Sign out returns to `/login`; reloading `/` now redirects again.
 
 Agents/owners also get status, priority, and team selects in the detail panel.
-There is no admin dashboard yet (users, teams, KB) — those are later weeks.
+Open **Knowledge base** from the inbox header (owners/agents only) to ingest a
+document, watch its chunk count, and run a hybrid search. User/team admin and
+analytics are later weeks.
 
 ## Layout
 
@@ -64,15 +90,21 @@ There is no admin dashboard yet (users, teams, KB) — those are later weeks.
 app/
   layout.tsx          root shell + AuthProvider
   page.tsx            protected inbox (401 -> /login)
+  kb/page.tsx         owner/agent KB guard; requester gets a friendly notice
   login/page.tsx      auth screen
   globals.css         Tailwind v4 import + design tokens via @theme
 components/
   login-form.tsx      sign in / register (client)
-  inbox.tsx           list + detail layout, team fetch, sign out
+  inbox.tsx           list + detail layout, team fetch, sign out, KB link
   ticket-composer.tsx create-ticket form
   ticket-list.tsx     status/limit filters + selectable rows
   ticket-detail-panel.tsx  body, messages, reply, close, agent controls
   ticket-status-badge.tsx  status pill
+  kb-admin.tsx        KB header + ingest/documents/search layout, sign out
+  kb-ingest.tsx       paste / upload / URL forms + success and error mapping
+  kb-documents.tsx    status filter, chunk counts, reindex, source links
+  kb-search.tsx       hybrid search form + RRF/vector/text score rendering
+  kb-status-badge.tsx pending / ready / failed pill
 lib/
   api.ts              typed fetch wrappers (credentials: "include")
   auth-context.tsx    session provider: status, user, org, refresh(), signOut()
@@ -91,5 +123,4 @@ lib/
 
 ## Next steps
 
-- Week 2: KB admin (`/admin/kb`) with upload + ingestion status.
 - Later: agent admin controls (users/teams), routing re-run button, analytics.
