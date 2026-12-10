@@ -32,6 +32,7 @@ from app.providers.base import (
     DecisionQuestion,
     GenerationProvider,
 )
+from app.services.pii import redact_pii
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +236,20 @@ async def route_ticket(
         text_parts.append(f"Customer tier: {request.customer_tier}")
     if request.product:
         text_parts.append(f"Product: {request.product}")
+
+    # Redact PII before every model call (PLAN.md §12).
+    if get_settings().pii_redaction_enabled:
+        redacted_parts: list[str] = []
+        pii_count = 0
+        for part in text_parts:
+            redacted_part, records = redact_pii(part)
+            redacted_parts.append(redacted_part)
+            pii_count += len(records)
+        text_parts = redacted_parts
+        if pii_count:
+            logger.info(
+                "routing: redacted %d PII entities before decision call", pii_count
+            )
 
     # --- Stage 1: Decision provider ---
     team = "other"

@@ -32,6 +32,7 @@ from app.providers.base import DecisionQuestion
 from app.providers.registry import get_decision_provider, get_generation_provider
 from app.repositories import model_calls as mc_repo
 from app.repositories import suggestions as suggestions_repo
+from app.services.pii import Record, redact_pii
 from app.services.retrieval import RetrievedChunk, search
 
 logger = logging.getLogger(__name__)
@@ -178,8 +179,22 @@ async def suggest(
     settings = get_settings()
     report = on_stage or _noop_stage
 
-    # 1. Build query.
+    # 1. Build query (ticket subject + body + recent messages).
     query = _build_query(ticket, recent_messages)
+
+    # Redact PII before every model call (PLAN.md §12). The redacted query is
+    # used for retrieval (embedding) *and* generation so PII never reaches a
+    # provider, and the redacted context is used for generation.
+    query_records: list[Record] = []
+    if get_settings().pii_redaction_enabled:
+        query, query_records = redact_pii(query)
+        if query_records:
+            logger.info(
+                "answering: redacted %d PII entities in retrieval query for "
+                "ticket %s",
+                len(query_records),
+                ticket.id,
+            )
 
     # 2. Retrieve.
     await report(STAGE_RETRIEVING)
@@ -208,11 +223,29 @@ async def suggest(
 
     # 3. Generate.
     await report(STAGE_GENERATING)
-    logger.info("answering: generating answer for ticket %s (%d chunks)", ticket.id, len(chunks))
+    logger.info(
+        "answering: generating answer for ticket %s (%d chunks)",
+        ticket.id,
+        len(chunks),
+    )
     gen_provider = get_generation_provider()
-    context_chunks: list[tuple[str, str]] = [
-        (str(c.chunk_id), c.content) for c in chunks
-    ]
+    context_chunks: list[tuple[str, str]] = []
+    chunk_pii_count = 0
+    if get_settings().pii_redaction_enabled:
+        for c in chunks:
+            redacted_content, records = redact_pii(c.content)
+            chunk_pii_count += len(records)
+            context_chunks.append((str(c.chunk_id), redacted_content))
+        if chunk_pii_count:
+            logger.info(
+                "answering: redacted %d PII entities across %d KB chunks for "
+                "ticket %s",
+                chunk_pii_count,
+                len(chunks),
+                ticket.id,
+            )
+    else:
+        context_chunks = [(str(c.chunk_id), c.content) for c in chunks]
 
     gen_result = await gen_provider.answer(
         question=query,

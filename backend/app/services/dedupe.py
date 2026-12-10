@@ -38,6 +38,7 @@ from app.domain.schemas import RelatedTicket
 from app.providers.base import DecisionAnswer, DecisionQuestion
 from app.providers.registry import get_decision_provider, get_embedding_provider
 from app.repositories import model_calls as mc_repo
+from app.services.pii import redact_pii
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,18 @@ async def _ensure_ticket_embedding(
         return list(ticket.embedding)
 
     text_to_embed = f"{ticket.subject}\n\n{ticket.body}"
+
+    # Redact PII before every model call (PLAN.md §12).
+    if get_settings().pii_redaction_enabled:
+        redacted_text, embed_records = redact_pii(text_to_embed)
+        if embed_records:
+            logger.info(
+                "dedupe: redacted %d PII entities before embedding ticket %s",
+                len(embed_records),
+                ticket_id,
+            )
+        text_to_embed = redacted_text
+
     provider = get_embedding_provider()
     t0 = time.perf_counter()
     result = await provider.embed([text_to_embed], input_type="passage")
@@ -281,6 +294,23 @@ async def _verify_candidates(
     ]
     for i, cand in enumerate(candidates):
         text_parts.append(f"Candidate {i} subject: {cand.subject}")
+
+    # Redact PII before every model call (PLAN.md §12).
+    if get_settings().pii_redaction_enabled:
+        redacted_parts: list[str] = []
+        dedupe_pii_count = 0
+        for part in text_parts:
+            redacted_part, records = redact_pii(part)
+            redacted_parts.append(redacted_part)
+            dedupe_pii_count += len(records)
+        text_parts = redacted_parts
+        if dedupe_pii_count:
+            logger.info(
+                "dedupe: redacted %d PII entities before decision call for "
+                "ticket %s",
+                dedupe_pii_count,
+                source_ticket_id,
+            )
 
     provider = get_decision_provider()
     t0 = time.perf_counter()

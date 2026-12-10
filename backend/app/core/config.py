@@ -87,6 +87,17 @@ class Settings(BaseSettings):
     # ---------- escalation ----------
     escalation_sla_hours: int = 8
 
+    # ---------- PII redaction (PLAN.md §12) ----------
+    # Redact PII before every model call and in logs. On by default; flip to
+    # false only for local troubleshooting with synthetic data.
+    pii_redaction_enabled: bool = True
+
+    # ---------- multi-agent pipeline ----------
+    multi_agent_enabled: bool = False
+    multi_agent_max_refinements: int = 2
+    multi_agent_critic_threshold: float = 0.85
+    multi_agent_relevance_threshold: float = 0.80
+
     @property
     def is_dev(self) -> bool:
         return self.app_env == "development"
