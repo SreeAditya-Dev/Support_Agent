@@ -1,0 +1,130 @@
+version: "3.9"
+
+services:
+  # API service (connects to Neon Postgres)
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: triagedesk-api:latest
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+      - MINIO_BUCKET=triagedesk
+      - MINIO_SECURE=false
+      - WEB_ORIGIN=http://localhost:3000
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+      - JWT_SECRET=${JWT_SECRET:-dev-secret-change-in-production}
+      - DECISION_PROVIDER=${DECISION_PROVIDER:-fake}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-fake}
+      - GENERATION_PROVIDER=${GENERATION_PROVIDER:-fake}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY}
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Web frontend
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: triagedesk-web:latest
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Worker for background jobs
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    image: triagedesk-worker:latest
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+      - MINIO_BUCKET=triagedesk
+      - MINIO_SECURE=false
+      - DECISION_PROVIDER=${DECISION_PROVIDER:-fake}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-fake}
+      - GENERATION_PROVIDER=${GENERATION_PROVIDER:-fake}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY}
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Redis for queue, cache, rate limiting
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # MinIO for object storage
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Caddy reverse proxy
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+      - web
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+  minio_data:
+  caddy_data:
+  caddy_config:

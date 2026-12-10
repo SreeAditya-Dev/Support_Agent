@@ -1,0 +1,25 @@
+{
+    admin off
+    # Auto HTTPS in production via ACME
+    # For local dev, use HTTP
+}
+
+# API routes
+http://localhost:8000 {
+    reverse_proxy api:8000
+}
+
+# Web frontend
+http://localhost:3000 {
+    reverse_proxy web:3000
+}
+
+# Production: same-origin via path routing
+# https://triagedesk.example.com {
+#     handle_path /api/* {
+#         reverse_proxy api:8000
+#     }
+#     handle {
+#         reverse_proxy web:3000
+#     }
+# }
