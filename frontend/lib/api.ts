@@ -846,6 +846,29 @@ export function getCostAnalytics(params: RoutingAnalyticsParams = {}) {
   return request<CostAnalytics>(`/api/v1/analytics/costs${query}`);
 }
 
+export type AnalyticsSummary = {
+  total_tickets: number;
+  ai_tickets: number;
+  /** 0–1; null when the window holds no tickets. */
+  deflection_rate: number | null;
+  /** 0–1; null when no ticket was AI-touched. */
+  containment_rate: number | null;
+  human_touch_rate: number | null;
+  /** Median seconds to the first public agent reply; null when none. */
+  time_to_first_response: number | null;
+  /** Not tracked yet: always null until a CSAT model exists. */
+  csat: number | null;
+  /** Not tracked yet: always null until reopen tracking exists. */
+  reopen_rate: number | null;
+  window: { from: string | null; to: string | null };
+};
+
+/** Owner/agent only on the API (requester -> 403). */
+export function getAnalyticsSummary(params: RoutingAnalyticsParams = {}) {
+  const query = buildQuery({ from: params.from, to: params.to });
+  return request<AnalyticsSummary>(`/api/v1/analytics/summary${query}`);
+}
+
 export function getHealth() {
   return request<{ status: string; app: string; version: string; env: string }>(
     "/api/v1/health",

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 __all__ = [
     "RouteRequest",
     "RouteResponse",
+    "AnalyticsSummaryResponse",
     "RoutingAnalyticsResponse",
     "RoutingBandCounts",
     "RoutingTeamStat",
@@ -434,6 +435,24 @@ class RoutingAnalyticsResponse(BaseModel):
     total_cost_usd: float
     cost_per_1k: float
     by_team: list[RoutingTeamStat]
+    window: dict[str, str | None]
+
+
+class AnalyticsSummaryResponse(BaseModel):
+    """Response for GET /analytics/summary (PLAN §2.1 outcome metrics).
+
+    Rates are 0-1 and null when their denominator is empty. `time_to_first_response`
+    is seconds. `csat` and `reopen_rate` have no data model yet, so they are null.
+    """
+
+    total_tickets: int
+    ai_tickets: int
+    deflection_rate: float | None
+    containment_rate: float | None
+    human_touch_rate: float | None
+    time_to_first_response: float | None
+    csat: float | None = None
+    reopen_rate: float | None = None
     window: dict[str, str | None]
 
 

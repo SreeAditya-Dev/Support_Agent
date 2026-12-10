@@ -251,6 +251,57 @@ async def test_analytics_routing_after_route(api: ClientFactory) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# GET /analytics/summary
+# --------------------------------------------------------------------------- #
+async def test_analytics_summary_empty_org_nulls(api: ClientFactory) -> None:
+    owner = await register(api, org_name="Summary Empty", email="owner@sumempty.test")
+    r = await owner.get("/api/v1/analytics/summary")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total_tickets"] == 0
+    assert data["ai_tickets"] == 0
+    # Empty denominators must be null, never 0.
+    assert data["deflection_rate"] is None
+    assert data["containment_rate"] is None
+    assert data["human_touch_rate"] is None
+    assert data["time_to_first_response"] is None
+    # No CSAT / reopen model yet.
+    assert data["csat"] is None
+    assert data["reopen_rate"] is None
+
+
+async def test_analytics_summary_requester_403(api: ClientFactory) -> None:
+    owner = await register(api, org_name="Summary Req", email="owner@sumreq.test")
+    await add_user(owner, email="user@sumreq.test", role="requester")
+    requester = await login(api, email="user@sumreq.test")
+    r = await requester.get("/api/v1/analytics/summary")
+    assert r.status_code == 403, r.text
+
+
+async def test_analytics_summary_first_response_after_agent_reply(api: ClientFactory) -> None:
+    owner = await register(api, org_name="Summary FRT", email="owner@sumfrt.test")
+    await add_user(owner, email="user@sumfrt.test", role="requester")
+    await add_user(owner, email="agent@sumfrt.test", role="agent")
+    requester = await login(api, email="user@sumfrt.test")
+    agent = await login(api, email="agent@sumfrt.test")
+
+    ticket = await create_ticket(requester, subject="Where is my invoice")
+    # A requester's own message must not count as a first response.
+    await requester.post(
+        f"/api/v1/tickets/{ticket['id']}/messages", json={"body": "Any update?"}
+    )
+    reply = await agent.post(
+        f"/api/v1/tickets/{ticket['id']}/messages", json={"body": "On it.", "is_internal": False}
+    )
+    assert reply.status_code == 201, reply.text
+
+    data = (await owner.get("/api/v1/analytics/summary")).json()
+    assert data["total_tickets"] == 1
+    assert data["time_to_first_response"] is not None
+    assert data["time_to_first_response"] >= 0
+
+
+# --------------------------------------------------------------------------- #
 # needs_review filter
 # --------------------------------------------------------------------------- #
 async def test_needs_review_filter_on_tickets(api: ClientFactory) -> None:

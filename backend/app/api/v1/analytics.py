@@ -2,6 +2,7 @@
 
 GET /analytics/routing -- owner/agent only, org-scoped, optional time window.
 GET /analytics/costs  -- owner/agent only, org-scoped, optional time window.
+GET /analytics/summary -- owner/agent only, outcome metrics per ticket.
 
 Everything is aggregated in SQL: the endpoints run on dashboard load, so
 hydrating one ORM row per decision/call would not scale.
@@ -18,18 +19,26 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 
 from app.api.deps import CurrentUser, DbSession
-from app.domain.models import ModelCall, RoutingDecision, Ticket
+from app.domain.models import (
+    Escalation,
+    ModelCall,
+    RoutingDecision,
+    Suggestion,
+    Ticket,
+    TicketMessage,
+)
 from app.domain.schemas import (
+    AnalyticsSummaryResponse,
     CostAnalyticsResponse,
     CostBreakdownItem,
     RoutingAnalyticsResponse,
     RoutingBandCounts,
     RoutingTeamStat,
 )
-from app.services.permissions import REQUESTER
+from app.services.permissions import AGENT, OWNER, REQUESTER
 
 router = APIRouter(tags=["analytics"])
 
@@ -162,6 +171,90 @@ async def routing_analytics(
         total_cost_usd=round(total_cost, 8),
         cost_per_1k=round(cost_per_1k, 6),
         by_team=by_team,
+        window={
+            "from": from_.isoformat() if from_ is not None else None,
+            "to": to.isoformat() if to is not None else None,
+        },
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Outcome summary (PLAN §2.1)
+# --------------------------------------------------------------------------- #
+
+@router.get("/analytics/summary", response_model=AnalyticsSummaryResponse)
+async def summary_analytics(
+    user: CurrentUser,
+    db: DbSession,
+    from_: datetime | None = Query(default=None, alias="from"),  # noqa: B008
+    to: datetime | None = Query(default=None),  # noqa: B008
+) -> AnalyticsSummaryResponse:
+    """Outcome metrics over the org's tickets created in the optional window.
+
+    - deflection: accepted AI suggestion and never escalated / all tickets.
+    - containment: AI-touched tickets never escalated / AI-touched tickets.
+    - human touch: escalated or with a rejected suggestion / all tickets.
+    - time to first response: median seconds from creation to the first public
+      owner/agent message.
+    Scoped to the caller's org; requesters receive 403.
+    """
+    if user.role == REQUESTER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Summary analytics are only available to agents and owners",
+        )
+
+    window: list[Any] = [Ticket.org_id == user.org_id]
+    if from_ is not None:
+        window.append(Ticket.created_at >= from_)
+    if to is not None:
+        window.append(Ticket.created_at <= to)
+
+    ai_ids = select(Suggestion.ticket_id).where(Suggestion.org_id == user.org_id)
+    accepted_ids = ai_ids.where(Suggestion.status == "accepted")
+    rejected_ids = ai_ids.where(Suggestion.status == "rejected")
+    escalated_ids = select(Escalation.ticket_id).where(Escalation.org_id == user.org_id)
+
+    async def count(*conditions: Any) -> int:
+        result = await db.execute(select(func.count(Ticket.id)).where(*window, *conditions))
+        return int(result.scalar_one() or 0)
+
+    total = await count()
+    ai = await count(Ticket.id.in_(ai_ids))
+    contained_ai = await count(Ticket.id.in_(ai_ids), Ticket.id.not_in(escalated_ids))
+    deflected = await count(Ticket.id.in_(accepted_ids), Ticket.id.not_in(escalated_ids))
+    human = await count(
+        or_(Ticket.id.in_(escalated_ids), Ticket.id.in_(rejected_ids))
+    )
+
+    # Per-ticket first agent reply in seconds, then the median across tickets.
+    first_reply = (
+        select(
+            func.date_part(
+                "epoch", func.min(TicketMessage.created_at) - Ticket.created_at
+            ).label("secs")
+        )
+        .select_from(TicketMessage)
+        .join(Ticket, Ticket.id == TicketMessage.ticket_id)
+        .where(
+            *window,
+            TicketMessage.is_internal.is_(False),
+            TicketMessage.role.in_((OWNER, AGENT)),
+        )
+        .group_by(TicketMessage.ticket_id, Ticket.created_at)
+        .subquery()
+    )
+    median = (
+        await db.execute(select(func.percentile_cont(0.5).within_group(first_reply.c.secs)))
+    ).scalar()
+
+    return AnalyticsSummaryResponse(
+        total_tickets=total,
+        ai_tickets=ai,
+        deflection_rate=round(deflected / total, 4) if total else None,
+        containment_rate=round(contained_ai / ai, 4) if ai else None,
+        human_touch_rate=round(human / total, 4) if total else None,
+        time_to_first_response=round(float(median), 2) if median is not None else None,
         window={
             "from": from_.isoformat() if from_ is not None else None,
             "to": to.isoformat() if to is not None else None,

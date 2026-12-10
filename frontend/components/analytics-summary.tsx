@@ -58,9 +58,8 @@ function Stat({
  * Outcome summary for the current org (PLAN.md §2.1 / §8 `/analytics/summary`):
  * deflection, containment, CSAT, reopens, first response and human-touch rate.
  *
- * Owner/agent only — the route guard lives in `app/analytics`. The backend
- * endpoint is not implemented yet; until it lands the panel degrades to its
- * error state instead of crashing.
+ * Owner/agent only — the route guard lives in `app/analytics`. CSAT and reopen
+ * rate are null until the backend tracks them and render as "—".
  */
 export function AnalyticsSummaryPanel() {
   const router = useRouter();
