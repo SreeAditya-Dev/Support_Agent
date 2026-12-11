@@ -607,3 +607,48 @@ async def escalate_ticket(
         ),
         summary=summary,
     )
+
+
+@router.get(
+    "/tickets/{ticket_id}/escalation",
+    response_model=EscalationRead,
+)
+async def get_ticket_escalation(
+    ticket_id: UUID,
+    user: CurrentUser,
+    db: DbSession,
+) -> EscalationRead:
+    """Latest escalation row for a ticket (owner/agent only).
+
+    Powers the human-resolution queue: reason, routing confidence captured at
+    handoff, SLA due time, and assignee. The handoff summary itself is an
+    internal ticket message and ships with the ticket detail.
+    """
+    if user.role not in _AGENT_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only agents and owners can view escalations",
+        )
+
+    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    escalation = await escalations_repo.get_latest_escalation(
+        db, org_id=user.org_id, ticket_id=ticket.id
+    )
+    if escalation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No escalation for this ticket"
+        )
+
+    return EscalationRead(
+        id=escalation.id,
+        ticket_id=escalation.ticket_id,
+        org_id=escalation.org_id,
+        reason=escalation.reason,
+        confidence=escalation.confidence,
+        assigned_to=escalation.assigned_to,
+        sla_due_at=escalation.sla_due_at,
+        created_at=escalation.created_at,
+    )

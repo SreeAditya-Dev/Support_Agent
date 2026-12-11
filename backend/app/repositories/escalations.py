@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models import Escalation
@@ -32,3 +33,19 @@ async def create_escalation(
     session.add(row)
     await session.flush()
     return row
+
+
+async def get_latest_escalation(
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    ticket_id: UUID,
+) -> Escalation | None:
+    """Return the most recent escalation for a ticket, if one exists."""
+    result = await session.execute(
+        select(Escalation)
+        .where(Escalation.org_id == org_id, Escalation.ticket_id == ticket_id)
+        .order_by(Escalation.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
