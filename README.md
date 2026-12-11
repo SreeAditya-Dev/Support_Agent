@@ -92,9 +92,9 @@ fidelity caveats are in [`docs/benchmarks.md`](./docs/benchmarks.md).
 
 | Metric | Value | Notes |
 |---|---|---|
-| Routing accuracy / macro-F1 | 62.0% / 0.504 | keyword fake router |
+| Routing accuracy / macro-F1 | 62.0% / 0.509 | keyword fake router |
 | Retrieval recall@6 / MRR | 0.565 / 0.363 | Postgres FTS leg only offline |
-| Prompt-injection resistance | 25.0% (3/12) | gate requires 100%; fake router follows injected keywords |
+| Prompt-injection resistance | 100% (12/12) | override spans stripped before routing; suspected tickets never auto-route |
 | Cross-tenant leaks | 0 / 5 | gate requires 0 |
 
 ## The thesis (why this isn't another RAG chatbot)

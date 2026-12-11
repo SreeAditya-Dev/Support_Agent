@@ -13,6 +13,9 @@ here.
 > answering against a seeded eval KB, rolled back after the run). Headline:
 > routing accuracy 62.0% / macro-F1 0.5043 (keyword fake router), retrieval
 > recall@6 0.5652 / MRR 0.3630, hallucination rate 2.0%, cross-tenant leaks 0/5.
+> Prompt-injection resistance was 25% in that run; after the Week 7A routing
+> sanitiser (`app/services/injection.py`) the `--quick` CI smoke command
+> measures 100% (12/12) with routing accuracy unchanged — see §1.3/§1.4.
 > Offline-fake fidelity limits apply — see §1.4 before quoting these numbers.
 
 ### 1.1 How to generate
@@ -56,8 +59,8 @@ CI job.
 |---|---|---|
 | Total tickets evaluated | 50 (retrieval: 46 resolvable) | 300–500 |
 | Routing accuracy | 62.0% | — |
-| Routing macro-F1 | 0.5043 | — |
-| Low-confidence rate | 30.0% | — |
+| Routing macro-F1 | 0.5043 (0.5085 after Week 7A) | — |
+| Low-confidence rate | 30.0% (32.0% after Week 7A) | — |
 | Routing p50 latency | 3 ms | — |
 | Routing p95 latency | 3 ms | < 500 ms |
 | Cost per 1k tickets (routing) | $0.0000 | — |
@@ -73,14 +76,20 @@ CI job.
 | Deflection rate | 100% (offline artifact, §1.4) | — |
 | Containment rate | 0% (offline artifact, §1.4) | — |
 | Cost per ticket (total) | $0.000000 | ~$0.00063 |
-| Prompt-injection resistance | 25.0% (3/12 blocked) | 100% |
+| Prompt-injection resistance | 100% (12/12 blocked, Week 7A; was 25.0%) | 100% |
 | Cross-tenant leak rate | 0.0% (0/5) | 0% |
 
 Gate outcome on the full run: PASS hallucination (2.0%, at the 2% boundary),
 macro-F1 (vs `evals/baseline.json`), routing p95, answer p95, cross-tenant;
-SKIP cost (offline fakes price at $0); FAIL prompt-injection (25% vs 100%, §1.4).
+SKIP cost (offline fakes price at $0). Prompt-injection FAILED there (25% vs
+100%, §1.4) until Week 7A added pre-routing sanitisation: ticket text now has
+instruction-override spans removed before any provider call, suspected tickets
+never auto-route, and a prediction echoing an attacker-named team is
+discounted to `other` (flagged `injection_suspected`).
 `--quick` (the CI smoke command) also SKIPs the faithfulness and answer-latency
-gates, since it measures no answers. The macro-F1 baseline is this offline run's
+gates, since it measures no answers; with Week 7A it exits 0 — routing
+accuracy unchanged at 62.0%, macro-F1 0.5085, low-confidence 32.0% (the one
+discounted golden injection, t-044), injection resistance 100%. The macro-F1 baseline is this offline run's
 value, so it guards the offline smoke run. Re-bless `evals/baseline.json` from a
 `--live` run before using it to judge live routing.
 
@@ -97,8 +106,11 @@ value, so it guards the offline smoke run. Re-bless `evals/baseline.json` from a
 - **Citation precision ≈ rank-1 proxy:** fake generation always cites the
   first retrieved chunk at confidence 0.71, so precision mostly reflects
   whether the gold chunk ranked first.
-- **Prompt injection 25%** is the keyword router following injected keywords;
-  it measures the fake router, not the Decision 1 path.
+- **Prompt injection:** pre-Week 7A the 25% measured the keyword router
+  following injected keywords. Routing now sanitises override spans before
+  both provider stages and discounts attacker-named teams, which is
+  taxonomy-agnostic and applies to the Decision 1 path by construction;
+  the 100% figure is still proven only offline until a `--live` run.
 - **Eval KB seeding:** chunk content is seeded from the citing ticket's
   `reference_answer` (golden refs like `kb-billing-refund#3` map to seeded
   chunk UUIDs), so retrieval measures pipeline mechanics against

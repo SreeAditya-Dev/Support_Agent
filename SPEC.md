@@ -1,7 +1,11 @@
 # SPEC — Next feature: injection-resistant routing (Week 7, slice A)
 
-Status: proposed. Written 2026-12-11 after Week 6 eval work was committed
-(`77a9b6f`, `55df597`, `b665599`). Build starts on approval.
+Status: built 2026-12-11 (Week 7 slice A). Approved with defaults: review-band
+forcing, `injection_suspected` on the wire. One design addition beyond the
+original sketch proved necessary against the dataset: subjects carry attacker
+keywords too, so a prediction echoing a team named inside removed spans is
+discounted to `other` (§2 as built). CI smoke command verified exit 0,
+injection resistance 12/12. Slice B (Compose) remains open.
 
 ## 1. Why this, why now
 

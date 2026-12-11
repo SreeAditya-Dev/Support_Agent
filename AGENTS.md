@@ -13,7 +13,11 @@
   PLAN §5.3 bands `auto`/`review`/`human` from confidence + top-2 margin + `in_scope`;
   a Decision → generation → human fallback chain; evidence persisted into
   `routing_decisions.probabilities`; `GET /analytics/routing`;
-  `GET /tickets?needs_review=true`), and RAG answers — `POST /tickets/{id}/suggestions`
+  `GET /tickets?needs_review=true`; prompt-injection spans are stripped from
+  ticket text before routing (`app/services/injection.py`,
+  `INJECTION_DETECTION_ENABLED`, PLAN §12) — suspected tickets never auto-route,
+  a prediction echoing an attacker-named team is discounted to `other`, and the
+  response carries `injection_suspected`), and RAG answers — `POST /tickets/{id}/suggestions`
   (JSON or `?stream=true` SSE) → hybrid retrieval → generation with `[n]` citations →
   citation validation → groundedness gate (`Settings.groundedness_threshold`, default
   0.85) → `suggestions` row; `POST /suggestions/{id}/accept|reject`, with accept
