@@ -113,7 +113,8 @@ export function Inbox() {
     >
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-6">
-          <TicketComposer onCreated={handleCreated} />
+          {/* Opening a ticket is a requester action; agents triage, they don't file. */}
+          {user && !isInternal && <TicketComposer onCreated={handleCreated} />}
           <TicketList
             tickets={tickets}
             state={listState}
