@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.core.config import get_settings
-from app.core.db import build_engine, normalize_url
+from app.core.db import build_engine, normalize_url, reset_scope
 from app.main import app
 
 pytestmark = pytest.mark.skipif(
@@ -56,6 +56,7 @@ async def api() -> AsyncIterator[ClientFactory]:
     )
 
     async def _override() -> AsyncIterator[AsyncSession]:
+        await reset_scope(session)  # requests share one outer txn; drop prior role switch
         yield session
 
     app.dependency_overrides[get_db] = _override

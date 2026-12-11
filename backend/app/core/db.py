@@ -144,6 +144,30 @@ async def set_org_id(session: AsyncSession, org_id: uuid.UUID) -> None:
     await session.execute(text(f"SET LOCAL app.org_id = '{org_id}'"))
 
 
+# Non-bypass role created by migration 0006. Requests run as it so RLS applies.
+APP_DB_ROLE = "triagedesk_app"
+
+
+async def scope_to_org(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Enforce RLS for the rest of this transaction: switch role, then set the org.
+
+    The owner login role bypasses RLS on Neon, so the policies only bite after
+    ``SET LOCAL ROLE``. Both settings are transaction-local, which keeps them from
+    leaking through the transaction-mode pooler. Must run inside a transaction.
+    """
+    await session.execute(text(f"SET LOCAL ROLE {APP_DB_ROLE}"))
+    await set_org_id(session, org_id)
+
+
+async def reset_scope(session: AsyncSession) -> None:
+    """Drop back to the owner role and clear the org, within the current transaction.
+
+    Used by test fixtures that share one outer transaction across requests.
+    """
+    await session.execute(text("RESET ROLE"))
+    await session.execute(text("RESET app.org_id"))
+
+
 async def get_session() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency."""
     async with get_sessionmaker()() as session:

@@ -28,6 +28,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -36,7 +37,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
-from app.core.db import normalize_url, set_org_id
+from app.core.db import normalize_url, scope_to_org, set_org_id
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_DB_TESTS") != "1",
@@ -173,7 +174,10 @@ async def test_rls_blocks_cross_tenant_reads(rls_session: AsyncSession) -> None:
     org_a = await insert_org(rls_session, name="Org Alpha", slug="alpha")
     org_b = await insert_org(rls_session, name="Org Beta", slug="beta")
 
+    # Inserts are checked by WITH CHECK, so each ticket is written under its own org.
+    await set_org_id(rls_session, org_a)
     ticket_a = await insert_ticket(rls_session, org_id=org_a, subject="Alpha ticket")
+    await set_org_id(rls_session, org_b)
     ticket_b = await insert_ticket(rls_session, org_id=org_b, subject="Beta ticket")
 
     # Scope to org A: org B's row must be hidden by RLS.
@@ -183,8 +187,8 @@ async def test_rls_blocks_cross_tenant_reads(rls_session: AsyncSession) -> None:
     )
     ids_a = {str(row.id) for row in rows_a}
     subjects_a = {row.subject for row in rows_a}
-    assert ticket_a in ids_a
-    assert ticket_b not in ids_a
+    assert str(ticket_a) in ids_a
+    assert str(ticket_b) not in ids_a
     assert "Beta ticket" not in subjects_a
 
     # Scope to org B: mirror.
@@ -193,8 +197,8 @@ async def test_rls_blocks_cross_tenant_reads(rls_session: AsyncSession) -> None:
         str(row.id)
         for row in await rls_session.execute(text("SELECT id FROM tickets"))
     }
-    assert ticket_b in ids_b
-    assert ticket_a not in ids_b
+    assert str(ticket_b) in ids_b
+    assert str(ticket_a) not in ids_b
 
 
 async def test_rls_blocks_cross_tenant_insert(rls_session: AsyncSession) -> None:
@@ -224,3 +228,106 @@ async def test_rls_blocks_cross_tenant_insert(rls_session: AsyncSession) -> None
 
     # An org-A insert succeeds while scoped to org A.
     await insert_ticket(rls_session, org_id=org_a, subject="ok")
+
+
+# --------------------------------------------------------------------------- #
+# The app's own path: the owner login switches into ``triagedesk_app`` per
+# transaction via ``scope_to_org``. These run on the owner connection (which
+# bypasses RLS until the switch), and every test rolls back.
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+async def owner_session() -> AsyncIterator[AsyncSession]:
+    """The app's login role (member of triagedesk_app). Rolled back after each test."""
+    settings = get_settings()
+    engine = create_async_engine(
+        normalize_url(settings.test_database_url or settings.database_url),
+        poolclass=NullPool,
+    )
+    try:
+        async with engine.connect() as conn:
+            outer = await conn.begin()
+            session = AsyncSession(
+                bind=conn,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            )
+            try:
+                yield session
+            finally:
+                await session.close()
+                await outer.rollback()
+    finally:
+        await engine.dispose()
+
+
+async def _seed_two_orgs(session: AsyncSession) -> tuple[UUID, UUID, UUID, UUID]:
+    org_a = await insert_org(session, name="Org Alpha", slug="alpha")
+    org_b = await insert_org(session, name="Org Beta", slug="beta")
+    ticket_a = await insert_ticket(session, org_id=org_a, subject="Alpha ticket")
+    ticket_b = await insert_ticket(session, org_id=org_b, subject="Beta ticket")
+    return org_a, org_b, ticket_a, ticket_b
+
+
+async def _ticket_ids(session: AsyncSession) -> set[str]:
+    return {str(row[0]) for row in await session.execute(text("SELECT id FROM tickets"))}
+
+
+async def test_scope_to_org_enforces_rls_for_app_role(owner_session: AsyncSession) -> None:
+    """After ``scope_to_org`` the query runs as triagedesk_app and sees only that org."""
+    org_a, org_b, ticket_a, ticket_b = await _seed_two_orgs(owner_session)
+
+    await scope_to_org(owner_session, org_a)
+    assert await owner_session.scalar(text("SELECT current_user")) == "triagedesk_app"
+    assert await _ticket_ids(owner_session) == {str(ticket_a)}
+
+    await scope_to_org(owner_session, org_b)
+    assert await _ticket_ids(owner_session) == {str(ticket_b)}
+
+
+async def test_app_role_without_org_sees_zero_rows(owner_session: AsyncSession) -> None:
+    """Unscoped app-role access returns no rows (NULLIF policy), never a cast error."""
+    await _seed_two_orgs(owner_session)
+    await owner_session.execute(text("SET LOCAL ROLE triagedesk_app"))
+    assert await _ticket_ids(owner_session) == set()
+
+    # The state a transaction leaves behind after commit is '' rather than unset.
+    await owner_session.execute(text("SET LOCAL app.org_id = ''"))
+    assert await _ticket_ids(owner_session) == set()
+
+
+async def test_scope_to_org_blocks_cross_tenant_insert(owner_session: AsyncSession) -> None:
+    """Under the app role, WITH CHECK rejects writing into another org."""
+    org_a, org_b, _, _ = await _seed_two_orgs(owner_session)
+    await scope_to_org(owner_session, org_a)
+
+    with pytest.raises(DBAPIError):
+        async with owner_session.begin_nested():
+            await owner_session.execute(
+                text("INSERT INTO tickets (org_id, subject, body) VALUES (:oid, 'x', 'x')"),
+                {"oid": str(org_b)},
+            )
+
+
+async def test_child_tables_scoped_through_parent_ticket(owner_session: AsyncSession) -> None:
+    """ticket_messages and routing_decisions follow their ticket's org (migration 0007)."""
+    org_a, _, ticket_a, ticket_b = await _seed_two_orgs(owner_session)
+    for ticket in (ticket_a, ticket_b):
+        await owner_session.execute(
+            text("INSERT INTO ticket_messages (ticket_id, body) VALUES (:t, 'hi')"),
+            {"t": str(ticket)},
+        )
+        await owner_session.execute(
+            text("INSERT INTO routing_decisions (ticket_id, model) VALUES (:t, 'fake')"),
+            {"t": str(ticket)},
+        )
+
+    for table in ("ticket_messages", "routing_decisions"):
+        forced = await owner_session.scalar(
+            text("SELECT relforcerowsecurity FROM pg_class WHERE relname = :t"), {"t": table}
+        )
+        assert forced is True, f"{table}: RLS not forced"
+
+    await scope_to_org(owner_session, org_a)
+    for table in ("ticket_messages", "routing_decisions"):
+        rows = await owner_session.execute(text(f"SELECT ticket_id FROM {table}"))
+        assert {str(row[0]) for row in rows} == {str(ticket_a)}, table

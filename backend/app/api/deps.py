@@ -14,7 +14,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.db import get_sessionmaker
+from app.core.db import get_sessionmaker, scope_to_org
 from app.core.security import TokenError, decode_access_token
 from app.domain.models import User
 from app.repositories.users import get_user
@@ -74,6 +74,9 @@ async def get_current_user(request: Request, db: DbSession) -> User:
             detail="Invalid or expired session",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    # From here on the request runs as the non-bypass app role, so RLS filters
+    # every tenant table to this user's org (the in-app org_id filters stay too).
+    await scope_to_org(db, user.org_id)
     return user
 
 

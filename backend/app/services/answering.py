@@ -27,6 +27,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.db import scope_to_org
 from app.domain.models import Suggestion, Ticket, TicketMessage
 from app.providers.base import DecisionQuestion
 from app.providers.registry import get_decision_provider, get_generation_provider
@@ -445,6 +446,9 @@ async def _safe_suggest(
             "answering: unhandled exception for ticket %s: %s", ticket_id, exc
         )
         await session.rollback()
+        # The rollback dropped the transaction-local role switch and org scope;
+        # re-apply them so the fallback insert is still RLS-enforced.
+        await scope_to_org(session, org_id)
         return await suggestions_repo.create_suggestion(
             session,
             ticket_id=ticket_id,

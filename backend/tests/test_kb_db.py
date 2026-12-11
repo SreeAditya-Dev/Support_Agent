@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.core.config import get_settings
-from app.core.db import build_engine, normalize_url
+from app.core.db import build_engine, normalize_url, reset_scope
 from app.domain.models import KbChunk
 from app.main import app
 from app.services import ingestion
@@ -75,6 +75,7 @@ async def kb_env() -> AsyncIterator[KbEnv]:
     )
 
     async def _override() -> AsyncIterator[AsyncSession]:
+        await reset_scope(session)  # requests share one outer txn; drop prior role switch
         yield session
 
     app.dependency_overrides[get_db] = _override

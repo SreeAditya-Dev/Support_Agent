@@ -21,8 +21,9 @@
   tickets (`GET /tickets/{id}/related`: embed → cosine → threshold → one Decision call,
   never auto-merges); escalation with an internal handoff summary (`POST /tickets/{id}/escalate`);
   feedback rows on accept/edit/reject; and the cost ledger (`GET /analytics/costs`).
-  All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0003`). RLS, the Arq worker, Docker Compose, and CI
-  are **not implemented** (RLS is Week 7).
+  All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0007`). RLS is enforced per request
+  (`scope_to_org` switches to the non-bypass role `triagedesk_app`; ADR 0009). `GET /analytics/summary`
+  adds the outcome metrics. The Arq worker, Docker Compose, and CI are **not implemented**.
 - Git repo on `main`, remote `origin` → `github.com/SreeAditya-Dev/Support_Agent`. No CI
   workflow yet; verification is via the local scripts below, not git/CI.
 - Commit history is Conventional Commits, one concern per commit (`chore:`, `docs:`,
@@ -107,7 +108,9 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - `app/api/v1/kb.py` is Postgres-backed (Week 2): ingest → `kb_documents` + `kb_chunks`,
   hybrid retrieve → pgvector + FTS. KB routes are **owner/agent only**; requesters get 403.
   Tickets/messages/teams are persisted. `org_id` scoping is enforced in
-  `app/repositories/`; Postgres RLS is not implemented yet.
+  `app/repositories/`; Postgres RLS is enforced by role switch (`app/core/db.py:scope_to_org`,
+  migrations `0006`/`0007`). `login` and `register` are the only DB routes that run unscoped; `tests/test_route_audit.py`
+  fails on any other unauthenticated DB route.
 - `/api/v1/health` never touches infra; `/api/v1/health/infra` probes Postgres + Redis and returns 503 if either is down. Unit tests do not need DB/Redis.
 
 ## Gotchas
