@@ -92,6 +92,12 @@ class Settings(BaseSettings):
     # false only for local troubleshooting with synthetic data.
     pii_redaction_enabled: bool = True
 
+    # ---------- Prompt-injection sanitisation (PLAN.md §12) ----------
+    # Strip instruction-override spans from ticket text before every routing
+    # model call and force human review of suspected tickets. On by default;
+    # flip to false only for local troubleshooting with synthetic data.
+    injection_detection_enabled: bool = True
+
     # ---------- multi-agent pipeline ----------
     multi_agent_enabled: bool = False
     multi_agent_max_refinements: int = 2

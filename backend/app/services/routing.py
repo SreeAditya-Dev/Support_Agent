@@ -32,6 +32,7 @@ from app.providers.base import (
     DecisionQuestion,
     GenerationProvider,
 )
+from app.services.injection import InjectionFinding, mentioned_teams, sanitise_injection
 from app.services.pii import redact_pii
 
 logger = logging.getLogger(__name__)
@@ -237,6 +238,25 @@ async def route_ticket(
     if request.product:
         text_parts.append(f"Product: {request.product}")
 
+    # Strip prompt-injection spans before every model call (PLAN.md §12).
+    # Runs on the raw text first; the PII pass below then applies to the
+    # sanitised text exactly as before.
+    injection_suspected = False
+    injection_findings: list[InjectionFinding] = []
+    if settings.injection_detection_enabled:
+        sanitised_parts: list[str] = []
+        for part in text_parts:
+            clean_part, findings = sanitise_injection(part)
+            sanitised_parts.append(clean_part)
+            injection_findings.extend(findings)
+        text_parts = sanitised_parts
+        injection_suspected = bool(injection_findings)
+        if injection_suspected:
+            logger.info(
+                "routing: removed %d prompt-injection spans before decision call",
+                len(injection_findings),
+            )
+
     # Redact PII before every model call (PLAN.md §12).
     if get_settings().pii_redaction_enabled:
         redacted_parts: list[str] = []
@@ -321,6 +341,26 @@ async def route_ticket(
          if k not in ("fallback", "fallback_stage") and isinstance(v, (int, float))}
     )
 
+    # Discount an attacker-named team: if the prediction merely echoes a
+    # team the removed injection spans tried to force (e.g. the keyword
+    # survives only in the subject), fall back to the catch-all. The
+    # probability evidence is left untouched for the human reviewer.
+    if injection_suspected:
+        attacked_teams = mentioned_teams(injection_findings, effective_teams.keys())
+        if team != "other" and team in attacked_teams:
+            other_prob = probabilities.get("other")
+            logger.info(
+                "routing: prediction %s echoes injected team, discounting to other",
+                team,
+            )
+            team = "other"
+            confidence = (
+                float(other_prob)
+                if isinstance(other_prob, (int, float))
+                and not isinstance(other_prob, bool)
+                else 0.0
+            )
+
     band = _classify_band(
         confidence=confidence,
         margin=margin,
@@ -335,10 +375,16 @@ async def route_ticket(
     if fallback_stage == "none":
         band = "human"
 
+    # Injection-suspected tickets never auto-route: at least review, so a
+    # human sees every override attempt (most conservative band still wins).
+    if injection_suspected and band == "auto":
+        band = "review"
+
     return RouteResponse(
         team=team,
         confidence=confidence,
         needs_review=(band != "auto"),
+        injection_suspected=injection_suspected,
         decision=band,
         margin=margin,
         severity=severity,

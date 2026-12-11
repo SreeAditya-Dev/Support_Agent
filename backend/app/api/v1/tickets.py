@@ -335,6 +335,7 @@ async def route_existing_ticket(
         "margin": result.margin,
         "decision": result.decision,
         "fallback_stage": result.fallback_stage,
+        "injection_suspected": result.injection_suspected,
     }
 
     # Assignment: only auto/review bands set team_id; human band leaves it intact.

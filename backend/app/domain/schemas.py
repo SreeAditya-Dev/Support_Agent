@@ -80,6 +80,9 @@ class RouteResponse(BaseModel):
     team: str
     confidence: float
     needs_review: bool
+    # True when instruction-override text was detected and removed before
+    # routing (PLAN.md §12). Such tickets never land in the auto band.
+    injection_suspected: bool = False
     # Three-band decision (PLAN.md §5.3): "auto" | "review" | "human"
     decision: str = "review"
     margin: float = 1.0
