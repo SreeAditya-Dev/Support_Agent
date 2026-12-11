@@ -1158,7 +1158,7 @@ async def seed_demo(reset: bool = False):
                 team_id=team_map.get(t["team"]),
                 language="en",
             )
-            session.add(t)
+            session.add(ticket)
         
         print("Creating prompt injection test tickets...")
         injection_tickets = [
@@ -1187,7 +1187,7 @@ async def seed_demo(reset: bool = False):
                 team_id=team_map["other"],
                 language="en",
             )
-            session.add(t)
+            session.add(ticket)
         
         print("Creating Hinglish tickets...")
         hinglish_tickets = [
@@ -1216,10 +1216,10 @@ async def seed_demo(reset: bool = False):
                 team_id=team_map["other"],
                 language="hi",
             )
-            session.add(t)
+            session.add(ticket)
         
         await session.commit()
-        print("\n✅ Demo data seeded successfully!")
+        print("\nDemo data seeded successfully!")
         print(f"  Organization: Acme Cloud (acme-cloud)")
         print(f"  Users: admin@acme.test, agent@acme.test, user@acme.test (password: demo-password-123)")
         print(f"  Teams: {len(teams)}")
