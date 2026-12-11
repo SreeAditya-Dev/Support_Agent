@@ -1,16 +1,51 @@
-import { cn } from "@/lib/utils";
+import {
+  CheckIcon,
+  CircleDashedIcon,
+  FlagIcon,
+  InboxIcon,
+  FolderClosedIcon,
+  HourglassIcon,
+  type LucideIcon,
+} from "lucide-react";
 
 import type { TicketStatus } from "@/lib/api";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
-import { badge } from "@/lib/classes";
-
-const STATUS_STYLES: Record<TicketStatus, string> = {
-  new: "border-primary/40 bg-primary/10 text-primary",
-  open: "border-primary/40 bg-primary/10 text-primary",
-  pending: "border-line bg-surface text-ink-soft",
-  resolved: "border-line bg-surface text-ink-soft",
-  closed: "border-line bg-surface text-ink-soft",
-  escalated: "border-red-400/40 bg-red-400/10 text-red-400",
+const STATUS_META: Record<
+  TicketStatus,
+  { label: string; icon: LucideIcon; className: string }
+> = {
+  new: {
+    label: "New",
+    icon: InboxIcon,
+    className: "border-primary/30 bg-accent text-accent-foreground",
+  },
+  open: {
+    label: "Open",
+    icon: CircleDashedIcon,
+    className: "border-chart-4/30 bg-chart-4/10 text-chart-4",
+  },
+  pending: {
+    label: "Pending",
+    icon: HourglassIcon,
+    className: "bg-secondary text-secondary-foreground",
+  },
+  resolved: {
+    label: "Resolved",
+    icon: CheckIcon,
+    className: "bg-secondary text-secondary-foreground",
+  },
+  escalated: {
+    label: "Escalated",
+    icon: FlagIcon,
+    className: "",
+  },
+  closed: {
+    label: "Closed",
+    icon: FolderClosedIcon,
+    className: "bg-muted text-muted-foreground",
+  },
 };
 
 export function TicketStatusBadge({
@@ -20,7 +55,16 @@ export function TicketStatusBadge({
   status: TicketStatus;
   className?: string;
 }) {
+  const meta = STATUS_META[status];
+  const Icon = meta.icon;
+
   return (
-    <span className={cn(badge, STATUS_STYLES[status], className)}>{status}</span>
+    <Badge
+      variant={status === "escalated" ? "destructive" : "outline"}
+      className={cn(meta.className, className)}
+    >
+      <Icon data-icon="inline-start" />
+      {meta.label}
+    </Badge>
   );
 }

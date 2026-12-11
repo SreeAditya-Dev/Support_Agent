@@ -2,48 +2,89 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  CheckIcon,
+  CircleXIcon,
+  LockIcon,
+  MessageSquareIcon,
+  SendIcon,
+  UserRoundCheckIcon,
+} from "lucide-react";
+import { toast } from "sonner";
 
 import {
   addMessage,
   ApiError,
+  getEscalation,
   getTicket,
   patchTicket,
+  type EscalationRecord,
   type Team,
   type TicketDetail,
   type TicketPatch,
   type TicketPriority,
   type TicketStatus,
 } from "@/lib/api";
-import {
-  buttonDanger,
-  buttonGhost,
-  buttonPrimary,
-  card,
-  input,
-  label,
-  select,
-} from "@/lib/classes";
 import { useAuth } from "@/lib/auth-context";
 import { formatDate, shortId } from "@/lib/format";
+
+import { ErrorAlert } from "@/components/error-alert";
+import {
+  ESCALATION_REASON_LABELS,
+  EscalatePanel,
+} from "@/components/escalate-panel";
+import { SelectField, TextareaField } from "@/components/form-fields";
+import { RelatedTickets } from "@/components/related-tickets";
+import { TicketDetailSkeleton } from "@/components/skeletons";
+import { SuggestionPanel } from "@/components/suggestion-panel";
+import { TicketStatusBadge } from "@/components/ticket-status-badge";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
-import { TicketStatusBadge } from "@/components/ticket-status-badge";
-import { SuggestionPanel } from "@/components/suggestion-panel";
-import { RelatedTickets } from "@/components/related-tickets";
-import { EscalatePanel } from "@/components/escalate-panel";
+const STATUS_OPTIONS = [
+  { value: "new", label: "New" },
+  { value: "open", label: "Open" },
+  { value: "pending", label: "Pending" },
+  { value: "resolved", label: "Resolved" },
+  { value: "escalated", label: "Escalated" },
+  { value: "closed", label: "Closed" },
+] satisfies Array<{ value: TicketStatus; label: string }>;
 
-const STATUSES: TicketStatus[] = [
-  "new",
-  "open",
-  "pending",
-  "resolved",
-  "escalated",
-  "closed",
-];
-
-const PRIORITIES: TicketPriority[] = ["low", "normal", "high", "urgent"];
+const PRIORITY_OPTIONS = [
+  { value: "low", label: "Low" },
+  { value: "normal", label: "Normal" },
+  { value: "high", label: "High" },
+  { value: "urgent", label: "Urgent" },
+] satisfies Array<{ value: TicketPriority; label: string }>;
 
 type DetailState = "loading" | "ready" | "error";
+type EscalationState = "idle" | "loading" | "ready";
 
 export function TicketDetailPanel({
   ticketId,
@@ -51,6 +92,7 @@ export function TicketDetailPanel({
   isInternal,
   onChanged,
   onOpenTicket,
+  showResolutionAction = false,
 }: {
   ticketId: string | null;
   teams: Team[];
@@ -59,6 +101,8 @@ export function TicketDetailPanel({
   onChanged: () => void;
   /** Jump to another ticket from the related list. */
   onOpenTicket?: (ticketId: string) => void;
+  /** Human-resolution mode: show the escalation context and a resolve action. */
+  showResolutionAction?: boolean;
 }) {
   const router = useRouter();
   const { refresh } = useAuth();
@@ -69,6 +113,9 @@ export function TicketDetailPanel({
   const [busy, setBusy] = useState(false);
   const [reply, setReply] = useState("");
   const [internalNote, setInternalNote] = useState(false);
+  const [escalationRecord, setEscalationRecord] =
+    useState<EscalationRecord | null>(null);
+  const [escalationState, setEscalationState] = useState<EscalationState>("idle");
 
   const handleSessionLost = useCallback(async () => {
     // Clear the provider state first, otherwise /login redirects straight back.
@@ -111,6 +158,32 @@ export function TicketDetailPanel({
     void load();
   }, [load]);
 
+  // Escalation context (reason / SLA / confidence at handoff) for the
+  // human-resolution view. A 404 simply means the ticket was never escalated.
+  useEffect(() => {
+    if (!ticketId || !showResolutionAction) {
+      setEscalationRecord(null);
+      setEscalationState("idle");
+      return;
+    }
+    let active = true;
+    setEscalationState("loading");
+    getEscalation(ticketId)
+      .then((record) => {
+        if (!active) return;
+        setEscalationRecord(record);
+        setEscalationState("ready");
+      })
+      .catch(() => {
+        if (!active) return;
+        setEscalationRecord(null);
+        setEscalationState("ready");
+      });
+    return () => {
+      active = false;
+    };
+  }, [ticketId, showResolutionAction]);
+
   async function applyPatch(patch: TicketPatch) {
     if (!ticket) return;
     setBusy(true);
@@ -118,6 +191,8 @@ export function TicketDetailPanel({
     try {
       const updated = await patchTicket(ticket.id, patch);
       setTicket(updated);
+      if (patch.status === "resolved") toast.success("Ticket resolved");
+      if (patch.status === "closed") toast.success("Ticket closed");
       onChanged();
     } catch (cause) {
       if (cause instanceof ApiError && cause.isUnauthenticated) {
@@ -146,6 +221,7 @@ export function TicketDetailPanel({
       setReply("");
       setInternalNote(false);
       await load({ quiet: true });
+      toast.success(isInternal && internalNote ? "Internal note added" : "Reply sent");
       onChanged();
     } catch (cause) {
       if (cause instanceof ApiError && cause.isUnauthenticated) {
@@ -162,289 +238,328 @@ export function TicketDetailPanel({
 
   if (!ticketId) {
     return (
-      <section
-        aria-labelledby="ticket-detail-heading"
-        className={`${card} p-5`}
-      >
-        <h2
-          id="ticket-detail-heading"
-          className="mb-3 text-sm font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          Conversation
-        </h2>
-        <p className="text-sm text-ink-soft">
-          Select a ticket to read its messages and reply.
-        </p>
-      </section>
+      <Card aria-labelledby="ticket-detail-heading">
+        <CardContent>
+          <Empty className="p-4">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <MessageSquareIcon />
+              </EmptyMedia>
+              <EmptyTitle id="ticket-detail-heading">No ticket selected</EmptyTitle>
+              <EmptyDescription>
+                Select a ticket to read its messages and reply.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </CardContent>
+      </Card>
     );
   }
 
+  const slaOverdue =
+    escalationRecord?.sla_due_at !== null &&
+    escalationRecord?.sla_due_at !== undefined &&
+    new Date(escalationRecord.sla_due_at).getTime() < Date.now() &&
+    ticket?.status === "escalated";
+
   return (
-    <section
-      aria-labelledby="ticket-detail-heading"
-      aria-busy={busy}
-      className={`${card} p-5`}
-    >
+    <Card aria-labelledby="ticket-detail-heading" aria-busy={busy}>
       <h2 id="ticket-detail-heading" className="sr-only">
         Conversation
       </h2>
 
       {state === "loading" && (
-        <p className="text-sm text-ink-soft" role="status">
-          Loading ticket…
-        </p>
+        <CardContent>
+          <TicketDetailSkeleton />
+        </CardContent>
       )}
 
       {state === "error" && (
-        <div role="alert" className="text-sm text-red-400">
-          <p>{loadError}</p>
-          <button
-            type="button"
-            className={`${buttonGhost} mt-3`}
-            onClick={() => void load()}
-          >
-            Try again
-          </button>
-        </div>
+        <CardContent>
+          <ErrorAlert
+            description={loadError ?? "Could not load this ticket."}
+            onRetry={() => void load()}
+          />
+        </CardContent>
       )}
 
       {state === "ready" && ticket && (
-        <div className="space-y-5">
-          <header className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h3 className="text-lg font-semibold tracking-tight break-words">
-                {ticket.subject}
-              </h3>
-              <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-soft">
-                <span>#{shortId(ticket.id)}</span>
-                <span aria-hidden="true">·</span>
-                <span>{formatDate(ticket.created_at)}</span>
-                <span aria-hidden="true">·</span>
-                <span>{ticket.channel}</span>
-                <span aria-hidden="true">·</span>
-                <span>{ticket.team ?? "unassigned"}</span>
-                {ticket.confidence !== null && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>confidence {ticket.confidence.toFixed(2)}</span>
-                  </>
-                )}
-              </p>
-            </div>
-            <TicketStatusBadge status={ticket.status} />
-          </header>
-
-          {isInternal && (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label className={label} htmlFor="detail-status">
-                  Status
-                </label>
-                <select
-                  id="detail-status"
-                  className={select}
-                  value={ticket.status}
+        <>
+          <CardHeader>
+            <CardTitle className="text-xl text-balance">{ticket.subject}</CardTitle>
+            <CardDescription className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline" className="font-mono">
+                #{shortId(ticket.id)}
+              </Badge>
+              <Badge variant="secondary" className="tabular-nums">
+                {formatDate(ticket.created_at)}
+              </Badge>
+              <Badge variant="secondary" className="capitalize">
+                {ticket.channel}
+              </Badge>
+              <Badge variant="outline">{ticket.team ?? "Unassigned"}</Badge>
+              {ticket.priority && (
+                <Badge variant="secondary" className="capitalize">
+                  {ticket.priority}
+                </Badge>
+              )}
+              {ticket.confidence !== null && (
+                <Badge variant="outline" className="tabular-nums">
+                  confidence {ticket.confidence.toFixed(2)}
+                </Badge>
+              )}
+            </CardDescription>
+            <CardAction className="flex flex-col items-end gap-2">
+              <TicketStatusBadge status={ticket.status} />
+              {showResolutionAction && ticket.status === "escalated" && (
+                <Button
+                  type="button"
+                  size="sm"
                   disabled={busy}
-                  onChange={(event) =>
-                    void applyPatch({
-                      status: event.target.value as TicketStatus,
-                    })
-                  }
+                  onClick={() => void applyPatch({ status: "resolved" })}
                 >
-                  {STATUSES.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  {busy ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <CheckIcon data-icon="inline-start" />
+                  )}
+                  Mark resolved
+                </Button>
+              )}
+            </CardAction>
+          </CardHeader>
 
-              <div>
-                <label className={label} htmlFor="detail-priority">
-                  Priority
-                </label>
-                <select
-                  id="detail-priority"
-                  className={select}
-                  value={ticket.priority ?? ""}
-                  disabled={busy}
-                  onChange={(event) =>
-                    void applyPatch({
-                      priority: event.target.value
-                        ? (event.target.value as TicketPriority)
-                        : null,
-                    })
-                  }
-                >
-                  <option value="">Unset</option>
-                  {PRIORITIES.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className={label} htmlFor="detail-team">
-                  Team
-                </label>
-                <select
-                  id="detail-team"
-                  className={select}
-                  value={ticket.team_id ?? ""}
-                  disabled={busy}
-                  onChange={(event) =>
-                    void applyPatch({ team_id: event.target.value || null })
-                  }
-                >
-                  <option value="">Unassigned</option>
-                  {teams.map((team) => (
-                    <option key={team.id} value={team.id}>
-                      {team.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          )}
-
-          {isInternal && (
-            <RelatedTickets ticketId={ticket.id} onOpenTicket={onOpenTicket} />
-          )}
-
-          {isInternal && (
-            <SuggestionPanel
-              ticketId={ticket.id}
-              suggestions={ticket.suggestions ?? []}
-              onChanged={() => void load({ quiet: true })}
-            />
-          )}
-
-          {isInternal && (
-            <EscalatePanel
-              ticketId={ticket.id}
-              alreadyEscalated={ticket.status === "escalated"}
-              onDone={() => void load({ quiet: true })}
-            />
-          )}
-
-          <div>
-            <h4 className="mb-2 text-xs font-semibold tracking-wide text-ink-soft uppercase">
-              Original message
-            </h4>
-            <p className="rounded-lg border border-line bg-surface p-3 text-sm whitespace-pre-wrap text-ink-soft">
-              {ticket.body}
-            </p>
-          </div>
-
-          <div>
-            <h4 className="mb-2 text-xs font-semibold tracking-wide text-ink-soft uppercase">
-              Messages
-            </h4>
-            {ticket.messages.length === 0 ? (
-              <p className="text-sm text-ink-soft">
-                No replies yet. Start the conversation below.
-              </p>
-            ) : (
-              <ol className="space-y-3">
-                {ticket.messages.map((message) => (
-                  <li
-                    key={message.id}
-                    className={cn(
-                      "rounded-lg border p-3",
-                      message.is_internal
-                        ? "border-primary/40 bg-primary/5"
-                        : "border-line bg-surface",
-                    )}
-                  >
-                    <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-                      <span className="font-medium text-ink capitalize">
-                        {message.role}
-                      </span>
-                      <span>{formatDate(message.created_at)}</span>
-                      {message.is_internal && (
-                        <span className="rounded border border-primary/40 px-1.5 py-0.5 text-[10px] tracking-wide text-primary uppercase">
-                          Internal note
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm whitespace-pre-wrap text-ink-soft">
-                      {message.body}
-                    </p>
-                  </li>
-                ))}
-              </ol>
+          <CardContent className="flex flex-col gap-6">
+            {showResolutionAction && escalationState === "loading" && (
+              <Skeleton className="h-24 w-full" aria-hidden="true" />
             )}
-          </div>
 
-          {actionError && (
-            <p role="alert" className="text-xs text-red-400">
-              {actionError}
-            </p>
-          )}
-
-          <form
-            onSubmit={onSubmitReply}
-            className="space-y-3 border-t border-line pt-4"
-          >
-            <div>
-              <label className={label} htmlFor="reply-body">
-                {isInternal ? "Reply or internal note" : "Reply"}
-              </label>
-              <textarea
-                id="reply-body"
-                className={`${input} resize-y`}
-                rows={3}
-                maxLength={20000}
-                required
-                value={reply}
-                disabled={busy}
-                onChange={(event) => setReply(event.target.value)}
-                placeholder={
-                  isInternal
-                    ? "Share what you found, or add a note for the team…"
-                    : "Add more detail for the support team…"
-                }
-              />
-            </div>
+            {showResolutionAction && escalationRecord && (
+              <Alert>
+                <UserRoundCheckIcon />
+                <AlertTitle>
+                  {slaOverdue ? "Escalated · SLA overdue" : "Escalated to a human"}
+                </AlertTitle>
+                <AlertDescription>
+                  <p>
+                    {ESCALATION_REASON_LABELS[escalationRecord.reason]} —
+                    handed off {formatDate(escalationRecord.created_at)}. Read
+                    the handoff summary in the internal notes, reply, then mark
+                    the ticket resolved.
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant="secondary">
+                      {ESCALATION_REASON_LABELS[escalationRecord.reason]}
+                    </Badge>
+                    {escalationRecord.sla_due_at && (
+                      <Badge
+                        variant={slaOverdue ? "destructive" : "outline"}
+                        className="tabular-nums"
+                      >
+                        SLA due {formatDate(escalationRecord.sla_due_at)}
+                      </Badge>
+                    )}
+                    {escalationRecord.confidence !== null && (
+                      <Badge variant="outline" className="tabular-nums">
+                        confidence at handoff{" "}
+                        {(escalationRecord.confidence * 100).toFixed(0)}%
+                      </Badge>
+                    )}
+                  </div>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {isInternal && (
-              <label className="flex items-center gap-2 text-xs text-ink-soft">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-primary"
-                  checked={internalNote}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <SelectField
+                  id="detail-status"
+                  label="Status"
+                  options={STATUS_OPTIONS}
+                  value={ticket.status}
                   disabled={busy}
-                  onChange={(event) => setInternalNote(event.target.checked)}
+                  onValueChange={(value) =>
+                    void applyPatch({ status: value as TicketStatus })
+                  }
                 />
-                Internal note (hidden from requesters)
-              </label>
+                <SelectField
+                  id="detail-priority"
+                  label="Priority"
+                  options={PRIORITY_OPTIONS}
+                  value={ticket.priority ?? ""}
+                  emptyValue=""
+                  unsetLabel="Unset"
+                  disabled={busy}
+                  onValueChange={(value) =>
+                    void applyPatch({
+                      priority: value ? (value as TicketPriority) : null,
+                    })
+                  }
+                />
+                <SelectField
+                  id="detail-team"
+                  label="Team"
+                  options={teams.map((team) => ({
+                    value: team.id,
+                    label: team.name,
+                  }))}
+                  value={ticket.team_id ?? ""}
+                  emptyValue=""
+                  unsetLabel="Unassigned"
+                  disabled={busy}
+                  onValueChange={(value) =>
+                    void applyPatch({ team_id: value || null })
+                  }
+                />
+              </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="submit"
-                className={buttonPrimary}
-                disabled={busy || reply.trim().length === 0}
-              >
-                {busy ? "Sending…" : "Send reply"}
-              </button>
+            {isInternal && (
+              <RelatedTickets ticketId={ticket.id} onOpenTicket={onOpenTicket} />
+            )}
 
-              {!isInternal && ticket.status !== "closed" && (
-                <button
-                  type="button"
-                  className={buttonDanger}
-                  disabled={busy}
-                  onClick={() => void applyPatch({ status: "closed" })}
-                >
-                  Close ticket
-                </button>
+            {isInternal && (
+              <SuggestionPanel
+                ticketId={ticket.id}
+                suggestions={ticket.suggestions ?? []}
+                onChanged={() => void load({ quiet: true })}
+              />
+            )}
+
+            {isInternal && (
+              <EscalatePanel
+                ticketId={ticket.id}
+                alreadyEscalated={ticket.status === "escalated"}
+                onDone={() => void load({ quiet: true })}
+              />
+            )}
+
+            <div className="flex flex-col gap-2">
+              <h3 className="text-sm font-semibold">Original message</h3>
+              <p className="rounded-xl border bg-muted/40 p-4 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                {ticket.body}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <h3 className="text-sm font-semibold">Messages</h3>
+              {ticket.messages.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No replies yet. Start the conversation below.
+                </p>
+              ) : (
+                <ol className="flex flex-col gap-3">
+                  {ticket.messages.map((message) => (
+                    <li
+                      key={message.id}
+                      className={cn(
+                        "flex flex-col gap-2 rounded-xl border p-4",
+                        message.is_internal
+                          ? "border-primary/40 bg-accent/60"
+                          : "bg-muted/30",
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Badge
+                          variant={message.is_internal ? "default" : "secondary"}
+                          className="capitalize"
+                        >
+                          {message.role}
+                        </Badge>
+                        {message.is_internal && (
+                          <Badge variant="outline">
+                            <LockIcon data-icon="inline-start" />
+                            Internal note
+                          </Badge>
+                        )}
+                        <span className="tabular-nums">
+                          {formatDate(message.created_at)}
+                        </span>
+                      </div>
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                        {message.body}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
               )}
             </div>
-          </form>
-        </div>
+
+            {actionError && <ErrorAlert description={actionError} />}
+
+            <div className="flex flex-col gap-4">
+              <Separator />
+              <form
+                onSubmit={onSubmitReply}
+                className="flex flex-col gap-3"
+              >
+                <TextareaField
+                  id="reply-body"
+                  label={isInternal ? "Reply or internal note" : "Reply"}
+                  rows={3}
+                  maxLength={20000}
+                  required
+                  value={reply}
+                  disabled={busy}
+                  onChange={(event) => setReply(event.target.value)}
+                  placeholder={
+                    isInternal
+                      ? "Share what you found, or add a note for the team…"
+                      : "Add more detail for the support team…"
+                  }
+                />
+
+                {isInternal && (
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="internal-note"
+                      checked={internalNote}
+                      disabled={busy}
+                      onCheckedChange={(checked) =>
+                        setInternalNote(checked === true)
+                      }
+                    />
+                    <FieldContent>
+                      <FieldLabel htmlFor="internal-note">
+                        Internal note
+                      </FieldLabel>
+                      <FieldDescription>
+                        Hidden from requesters — use for handoff context.
+                      </FieldDescription>
+                    </FieldContent>
+                  </Field>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="submit"
+                    disabled={busy || reply.trim().length === 0}
+                  >
+                    {busy ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <SendIcon data-icon="inline-start" />
+                    )}
+                    {busy ? "Sending…" : "Send reply"}
+                  </Button>
+
+                  {!isInternal && ticket.status !== "closed" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void applyPatch({ status: "closed" })}
+                    >
+                      <CircleXIcon data-icon="inline-start" />
+                      Close ticket
+                    </Button>
+                  )}
+                </div>
+              </form>
+            </div>
+          </CardContent>
+        </>
       )}
-    </section>
+    </Card>
   );
 }

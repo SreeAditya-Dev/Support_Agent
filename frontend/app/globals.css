@@ -1,78 +1,122 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@theme {
-  --color-surface: #0b0f1c;
-  --color-surface-2: #111827;
-  --color-ink: #ffffff;
-  --color-ink-soft: #c7cad1;
-  --color-line: #1e2236;
-  --color-primary: #818cf8;
+/* TriageDesk theme: light-first, orange accent, very round surfaces.
+   Token values come from the project's design source; the dark block is kept
+   in sync so a theme switch only needs a `dark` class on <html>. */
+:root {
+  color-scheme: light;
+  --card: #fdfdfd;
+  --ring: #f2470c;
+  --input: #ebebeb;
+  --muted: #f5f5f5;
+  --accent: #fff0eb;
+  --border: #e7e7ee;
+  --radius: 1.4rem;
+  --chart-1: #f2470c;
+  --chart-2: #ffad9e;
+  --chart-3: #fd822b;
+  --chart-4: #3276e4;
+  --chart-5: #ffd375;
+  --popover: #fcfcfc;
+  --primary: #f2470c;
+  --sidebar: #f5f8fb;
+  --secondary: #edf0f4;
+  --background: #fdfdfd;
+  --foreground: #000000;
+  --destructive: #e54b4f;
+  --shadow-blur: 3px;
+  --shadow-color: oklch(0 0 0);
+  --sidebar-ring: #000000;
+  --shadow-spread: 0px;
+  --letter-spacing: 0em;
+  --shadow-opacity: 0.1;
+  --sidebar-accent: #ffece5;
+  --sidebar-border: #ebebeb;
+  --card-foreground: #000000;
+  --shadow-offset-x: 0;
+  --shadow-offset-y: 1px;
+  --sidebar-primary: #000000;
+  --muted-foreground: #525252;
+  --accent-foreground: #cb3706;
+  --popover-foreground: #000000;
+  --primary-foreground: #ffffff;
+  --sidebar-foreground: #000000;
+  --secondary-foreground: #080808;
+  --destructive-foreground: #ffffff;
+  --sidebar-accent-foreground: #000000;
+  --sidebar-primary-foreground: #ffffff;
 }
 
-/* shadcn/ui token bridge: maps shadcn variables onto the TriageDesk dark palette.
-   Keep in sync with frontend/components.json (cssVariables: true). */
-:root {
+.dark {
   color-scheme: dark;
-  --background: #0b0f1c;
-  --foreground: #ffffff;
-  --card: #111827;
-  --card-foreground: #ffffff;
-  --popover: #111827;
-  --popover-foreground: #ffffff;
-  --primary: #818cf8;
-  --primary-foreground: #0b0f1c;
-  --secondary: #1e2236;
-  --secondary-foreground: #ffffff;
-  --muted: #1e2236;
-  --muted-foreground: #c7cad1;
-  --accent: #1e2236;
-  --accent-foreground: #ffffff;
-  --destructive: #f87171;
-  --destructive-foreground: #0b0f1c;
-  --border: #1e2236;
-  --input: #1e2236;
-  --ring: #818cf8;
-  --chart-1: #818cf8;
-  --chart-2: #34d399;
-  --chart-3: #fbbf24;
-  --chart-4: #f472b6;
-  --chart-5: #38bdf8;
-  --radius: 0.625rem;
-  --sidebar: #111827;
-  --sidebar-foreground: #ffffff;
-  --sidebar-primary: #818cf8;
-  --sidebar-primary-foreground: #0b0f1c;
-  --sidebar-accent: #1e2236;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #1e2236;
-  --sidebar-ring: #818cf8;
+  --card: #121212;
+  --ring: #f2470c;
+  --input: #3b3b3b;
+  --muted: #232325;
+  --accent: #741e02;
+  --border: #1f1f1f;
+  --radius: 1.4rem;
+  --chart-1: #f2470c;
+  --chart-2: #f4cd0b;
+  --chart-3: #fca5a5;
+  --chart-4: #5993f4;
+  --chart-5: #ffd375;
+  --popover: #19191a;
+  --primary: #f2470c;
+  --sidebar: #121212;
+  --secondary: #cd3a0a;
+  --background: #0a0a0a;
+  --foreground: #f0f0f0;
+  --destructive: #fb6a6a;
+  --shadow-blur: 3px;
+  --shadow-color: oklch(0 0 0);
+  --sidebar-ring: #f2470c;
+  --shadow-spread: 0px;
+  --letter-spacing: 0em;
+  --shadow-opacity: 0.1;
+  --sidebar-accent: #401202;
+  --sidebar-border: #33353a;
+  --card-foreground: #f0f0f0;
+  --shadow-offset-x: 0;
+  --shadow-offset-y: 1px;
+  --sidebar-primary: #f2470c;
+  --muted-foreground: #969696;
+  --accent-foreground: #fefefe;
+  --popover-foreground: #f0f0f0;
+  --primary-foreground: #ffffff;
+  --sidebar-foreground: #f0f0f0;
+  --secondary-foreground: #f0f0f0;
+  --destructive-foreground: #ffffff;
+  --sidebar-accent-foreground: #db3b06;
+  --sidebar-primary-foreground: #ffffff;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -81,20 +125,41 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-lora), ui-serif, Georgia, serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.03);
 }
 
-html,
-body {
-  height: 100%;
+/* Slightly wider base step than Tailwind's default 0.25rem, per the theme. */
+@theme {
+  --spacing: 0.27rem;
 }
 
-body {
-  background: var(--color-surface);
-  color: var(--color-ink);
-  -webkit-font-smoothing: antialiased;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    letter-spacing: var(--letter-spacing);
+  }
+
+  html {
+    @apply font-sans;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    min-height: 100dvh;
+  }
+
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
 }

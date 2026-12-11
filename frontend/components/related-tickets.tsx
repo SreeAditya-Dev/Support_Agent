@@ -1,9 +1,36 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { ArrowUpRightIcon, CopyIcon, RefreshCwIcon, SearchXIcon } from "lucide-react";
 
-import { ApiError, getRelatedTickets, type RelatedTicket } from "@/lib/api";
-import { buttonSubtle, card } from "@/lib/classes";
+import {
+  ApiError,
+  getRelatedTickets,
+  type RelatedTicket,
+  type TicketStatus,
+} from "@/lib/api";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { RelatedTicketsSkeleton } from "@/components/skeletons";
+import { TicketStatusBadge } from "@/components/ticket-status-badge";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { formatDate, shortId } from "@/lib/format";
 
 type LoadState = "loading" | "ready" | "error";
@@ -61,125 +88,156 @@ export function RelatedTickets({
   const similarOnly = items.filter((item) => !item.verified);
 
   return (
-    <section aria-labelledby="related-heading" className={`${card} p-4`}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2
-          id="related-heading"
-          className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          Related tickets
-        </h2>
-        <button
-          type="button"
-          className={buttonSubtle}
-          onClick={() => void load()}
-          disabled={state === "loading"}
-        >
-          {state === "loading" ? "Checking…" : "Check again"}
-        </button>
-      </div>
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle>Related tickets</CardTitle>
+            <CardDescription>
+              Earlier tickets that may already answer this one.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => void load()}
+            disabled={state === "loading"}
+          >
+            {state === "loading" ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RefreshCwIcon data-icon="inline-start" />
+            )}
+            Check again
+          </Button>
+        </div>
+      </CardHeader>
 
-      {state === "loading" && (
-        <p role="status" aria-live="polite" className="text-xs text-ink-soft">
-          Searching this organization&apos;s tickets…
-        </p>
-      )}
+      <CardContent className="flex flex-col gap-4">
+        {state === "loading" && <RelatedTicketsSkeleton />}
 
-      {state === "error" && (
-        <p role="alert" className="text-xs text-red-400">
-          {error}
-        </p>
-      )}
+        {state === "error" && (
+          <ErrorAlert description={error ?? "Could not check related tickets."} onRetry={() => void load()} />
+        )}
 
-      {state === "ready" && items.length === 0 && (
-        <p className="text-xs text-ink-soft">
-          No earlier ticket looks like this one.
-        </p>
-      )}
+        {state === "ready" && items.length === 0 && (
+          <Empty className="p-4">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <SearchXIcon />
+              </EmptyMedia>
+              <EmptyTitle>No related tickets</EmptyTitle>
+              <EmptyDescription>
+                No earlier ticket looks like this one.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
 
-      {state === "ready" && verified.length > 0 && (
-        <div className="mb-3">
-          <p className="mb-2 text-xs font-medium text-amber-400">
-            Possible duplicate — previously raised
-          </p>
-          <ul className="space-y-2">
-            {verified.map((item) => (
-              <li
-                key={item.ticket_id}
-                className="rounded-lg border border-amber-400/30 bg-surface p-3"
-              >
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-ink-soft">
-                  <span className="font-mono">#{shortId(item.ticket_id)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{item.status}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{similarity(item.similarity)}</span>
-                  {item.resolved_at && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>resolved {formatDate(item.resolved_at)}</span>
-                    </>
-                  )}
-                </div>
-                <p className="mt-1 text-sm font-medium text-ink">{item.subject}</p>
-
-                {item.prior_resolution ? (
-                  <div className="mt-2 rounded-md border border-line bg-surface-2 p-2">
-                    <p className="mb-1 text-[11px] font-medium tracking-wide text-ink-soft uppercase">
-                      How it was resolved
-                    </p>
-                    <p className="text-xs whitespace-pre-wrap text-ink-soft">
-                      {item.prior_resolution}
-                    </p>
-                    {item.citations.length > 0 && (
-                      <p className="mt-1 text-[11px] text-ink-soft">
-                        {item.citations.length} source
-                        {item.citations.length === 1 ? "" : "s"} cited
-                      </p>
+        {state === "ready" && verified.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <Badge>
+                <CopyIcon data-icon="inline-start" />
+                Possible duplicate
+              </Badge>
+              <span className="text-xs text-muted-foreground">
+                Previously raised
+              </span>
+            </div>
+            <ul className="flex flex-col gap-2">
+              {verified.map((item) => (
+                <li
+                  key={item.ticket_id}
+                  className="flex flex-col gap-2 rounded-xl border border-primary/30 bg-accent/50 p-4"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="font-mono">#{shortId(item.ticket_id)}</span>
+                    <TicketStatusBadge status={item.status as TicketStatus} />
+                    <Badge variant="secondary" className="tabular-nums">
+                      {similarity(item.similarity)}
+                    </Badge>
+                    {item.resolved_at && (
+                      <span className="tabular-nums">
+                        resolved {formatDate(item.resolved_at)}
+                      </span>
                     )}
                   </div>
-                ) : (
-                  <p className="mt-1 text-xs text-ink-soft">
-                    No recorded resolution yet — this one is still open.
-                  </p>
-                )}
+                  <p className="text-sm font-medium text-balance">{item.subject}</p>
 
-                {onOpenTicket && (
-                  <button
-                    type="button"
-                    className={`${buttonSubtle} mt-2`}
-                    onClick={() => onOpenTicket(item.ticket_id)}
-                  >
-                    Open ticket
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+                  {item.prior_resolution ? (
+                    <div className="flex flex-col gap-1.5 rounded-xl border bg-card p-3">
+                      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                        How it was resolved
+                      </p>
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                        {item.prior_resolution}
+                      </p>
+                      {item.citations.length > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {item.citations.length} source
+                          {item.citations.length === 1 ? "" : "s"} cited
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No recorded resolution yet — this one is still open.
+                    </p>
+                  )}
 
-      {state === "ready" && similarOnly.length > 0 && (
-        <div>
-          <p className="mb-2 text-xs font-medium text-ink-soft">
-            Similar wording, not confirmed as the same problem
+                  {onOpenTicket && (
+                    <div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onOpenTicket(item.ticket_id)}
+                      >
+                        Open ticket
+                        <ArrowUpRightIcon data-icon="inline-end" />
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {state === "ready" && similarOnly.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              Similar wording, not confirmed as the same problem
+            </p>
+            <ul className="flex flex-col gap-2">
+              {similarOnly.map((item) => (
+                <li
+                  key={item.ticket_id}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border p-3 text-sm"
+                >
+                  <span className="font-mono text-xs text-muted-foreground">
+                    #{shortId(item.ticket_id)}
+                  </span>
+                  <span className="min-w-0 flex-1 font-medium">{item.subject}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {similarity(item.similarity)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2">
+          <Separator />
+          <p className="text-xs text-muted-foreground">
+            TriageDesk never merges or closes a ticket automatically — a related
+            match is for your judgement only.
           </p>
-          <ul className="space-y-1">
-            {similarOnly.map((item) => (
-              <li key={item.ticket_id} className="text-xs text-ink-soft">
-                <span className="font-mono">#{shortId(item.ticket_id)}</span>{" "}
-                <span className="text-ink">{item.subject}</span>{" "}
-                <span aria-hidden="true">·</span> {similarity(item.similarity)}
-              </li>
-            ))}
-          </ul>
         </div>
-      )}
-
-      <p className="mt-3 border-t border-line pt-2 text-[11px] text-ink-soft">
-        TriageDesk never merges or closes a ticket automatically — a related
-        match is for your judgement only.
-      </p>
-    </section>
+      </CardContent>
+    </Card>
   );
 }

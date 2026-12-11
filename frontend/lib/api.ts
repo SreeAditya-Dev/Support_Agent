@@ -819,6 +819,14 @@ export function escalateTicket(
   }).then((wire) => ({ ...wire.escalation, summary: wire.summary }));
 }
 
+/** Escalation row without the summary (which is an internal ticket message). */
+export type EscalationRecord = Omit<Escalation, "summary">;
+
+/** Owner/agent only. Latest escalation for a ticket (reason, SLA, confidence). */
+export function getEscalation(ticketId: string) {
+  return request<EscalationRecord>(`/api/v1/tickets/${ticketId}/escalation`);
+}
+
 /** One row of a cost breakdown, keyed by `purpose` or by `model`. */
 export type CostBreakdownRow = {
   /** Purpose tag or model id, as recorded in `model_calls`. */

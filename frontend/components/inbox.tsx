@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
@@ -13,14 +12,14 @@ import {
   type TicketStatus,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { buttonGhost } from "@/lib/classes";
 
+import { AppShell } from "@/components/app-shell";
 import { TicketComposer } from "@/components/ticket-composer";
 import { TicketDetailPanel } from "@/components/ticket-detail-panel";
 import { TicketList, type ListState } from "@/components/ticket-list";
 
 export function Inbox() {
-  const { user, org, signOut, refresh } = useAuth();
+  const { user, org, refresh } = useAuth();
   const router = useRouter();
 
   const [statusFilter, setStatusFilter] = useState<TicketStatus | "all">("all");
@@ -31,7 +30,6 @@ export function Inbox() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [teams, setTeams] = useState<Team[]>([]);
-  const [signingOut, setSigningOut] = useState(false);
 
   const isInternal = user?.role === "owner" || user?.role === "agent";
 
@@ -104,67 +102,18 @@ export function Inbox() {
     reloadList();
   }
 
-  async function handleSignOut() {
-    setSigningOut(true);
-    await signOut();
-    router.replace("/login");
-  }
-
   return (
-    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:py-10">
-      <header className="mb-8 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="mb-2 text-xs font-medium tracking-[0.2em] text-primary uppercase">
-            TriageDesk
-          </p>
-          <h1 className="text-2xl font-semibold tracking-tight">Inbox</h1>
-          <p className="mt-1 text-sm text-ink-soft">
-            {org ? (
-              <>
-                <span className="text-ink">{org.name}</span>
-                <span className="mx-1.5" aria-hidden="true">
-                  ·
-                </span>
-                {user?.name || user?.email}
-                <span className="mx-1.5" aria-hidden="true">
-                  ·
-                </span>
-                <span className="capitalize">{user?.role}</span>
-              </>
-            ) : (
-              "Loading workspace…"
-            )}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* KB + analytics are internal-only; requesters never see them. */}
-          {isInternal && (
-            <>
-              <Link href="/kb" className={buttonGhost}>
-                Knowledge base
-              </Link>
-              <Link href="/analytics" className={buttonGhost}>
-                Analytics
-              </Link>
-            </>
-          )}
-
-          <button
-            type="button"
-            className={buttonGhost}
-            onClick={() => void handleSignOut()}
-            disabled={signingOut}
-          >
-            {signingOut ? "Signing out…" : "Sign out"}
-          </button>
-        </div>
-      </header>
-
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)] lg:items-start">
-        <div className="space-y-6">
+    <AppShell
+      title="Inbox"
+      description={
+        org
+          ? `${org.name} · ${user?.name || user?.email || "loading"}`
+          : "Tickets, replies, and AI drafts for your organization."
+      }
+    >
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-6">
           <TicketComposer onCreated={handleCreated} />
-
           <TicketList
             tickets={tickets}
             state={listState}
@@ -188,6 +137,6 @@ export function Inbox() {
           onOpenTicket={setSelectedId}
         />
       </div>
-    </main>
+    </AppShell>
   );
 }

@@ -1,6 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import {
+  CheckIcon,
+  InfoIcon,
+  PenLineIcon,
+  SparklesIcon,
+  UserRoundCheckIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react";
 
 import {
   ApiError,
@@ -11,7 +20,22 @@ import {
   type Suggestion,
   type SuggestionStage,
 } from "@/lib/api";
-import { buttonGhost, buttonPrimary, buttonSubtle, card, input, label, select } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { SelectField, TextareaField } from "@/components/form-fields";
+import { SuggestionSkeleton } from "@/components/skeletons";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
 import { formatDate, shortId } from "@/lib/format";
 
 const STAGE_COPY: Record<SuggestionStage, string> = {
@@ -28,14 +52,22 @@ const REJECT_REASONS: Array<{ value: RejectReason; label: string }> = [
   { value: "other", label: "Other" },
 ];
 
-const STATUS_COPY: Record<
+const STATUS_META: Record<
   Suggestion["status"],
-  { label: string; tone: string }
+  {
+    label: string;
+    icon: LucideIcon;
+    variant: "default" | "secondary" | "outline" | "destructive";
+  }
 > = {
-  pending: { label: "Draft", tone: "border-primary/40 text-primary" },
-  accepted: { label: "Sent", tone: "border-emerald-400/40 text-emerald-400" },
-  rejected: { label: "Rejected", tone: "border-line text-ink-soft" },
-  escalated: { label: "Needs a human", tone: "border-amber-400/40 text-amber-400" },
+  pending: { label: "Draft", icon: PenLineIcon, variant: "default" },
+  accepted: { label: "Sent", icon: CheckIcon, variant: "secondary" },
+  rejected: { label: "Rejected", icon: XIcon, variant: "outline" },
+  escalated: {
+    label: "Needs a human",
+    icon: UserRoundCheckIcon,
+    variant: "destructive",
+  },
 };
 
 function confidence(value: number | null): string {
@@ -43,14 +75,14 @@ function confidence(value: number | null): string {
   return `${(value * 100).toFixed(0)}%`;
 }
 
-function StatusPill({ status }: { status: Suggestion["status"] }) {
-  const meta = STATUS_COPY[status];
+function StatusBadge({ status }: { status: Suggestion["status"] }) {
+  const meta = STATUS_META[status];
+  const Icon = meta.icon;
   return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${meta.tone}`}
-    >
+    <Badge variant={meta.variant}>
+      <Icon data-icon="inline-start" />
       {meta.label}
-    </span>
+    </Badge>
   );
 }
 
@@ -150,169 +182,179 @@ export function SuggestionPanel({
   }
 
   return (
-    <section aria-labelledby="suggestion-heading" className={`${card} p-4`}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2
-          id="suggestion-heading"
-          className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          AI draft
-        </h2>
-        <button
-          type="button"
-          className={buttonPrimary}
-          onClick={() => void handleGenerate()}
-          disabled={stage !== null}
-        >
-          {stage !== null ? "Working…" : pending ? "Draft again" : "Draft a reply"}
-        </button>
-      </div>
-
-      {stage !== null && (
-        <p role="status" aria-live="polite" className="text-xs text-ink-soft">
-          {STAGE_COPY[stage]}
-        </p>
-      )}
-
-      {error && (
-        <p role="alert" className="text-xs text-red-400">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p role="status" aria-live="polite" className="text-xs text-ink-soft">
-          {notice}
-        </p>
-      )}
-
-      {suggestions.length === 0 && stage === null && (
-        <p className="text-xs text-ink-soft">
-          No drafts yet. Generation answers only from this org&apos;s knowledge base
-          and refuses when the sources do not support an answer.
-        </p>
-      )}
-
-      <ul className="mt-3 space-y-3">
-        {suggestions.map((item) => (
-          <li key={item.id} className="rounded-lg border border-line bg-surface p-3">
-            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-              <StatusPill status={item.status} />
-              <span className="font-mono">#{shortId(item.id)}</span>
-              <span aria-hidden="true">·</span>
-              <span>{formatDate(item.created_at)}</span>
-              {item.confidence !== null && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>confidence {confidence(item.confidence)}</span>
-                </>
-              )}
-              {item.groundedness !== null && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>grounded {confidence(item.groundedness)}</span>
-                </>
-              )}
-            </div>
-
-            {item.answer ? (
-              <p className="text-sm whitespace-pre-wrap text-ink">{item.answer}</p>
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle>AI draft</CardTitle>
+            <CardDescription>
+              Generated only from this organization&apos;s knowledge base.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            onClick={() => void handleGenerate()}
+            disabled={stage !== null}
+          >
+            {stage !== null ? (
+              <Spinner data-icon="inline-start" />
             ) : (
-              <p className="text-sm text-ink-soft">
-                No answer drafted.{" "}
-                {item.groundedness === null
-                  ? "The knowledge base has nothing on this topic."
-                  : "The draft could not be traced back to the sources."}
-              </p>
+              <SparklesIcon data-icon="inline-start" />
             )}
+            {stage !== null ? "Working…" : pending ? "Draft again" : "Draft a reply"}
+          </Button>
+        </div>
+      </CardHeader>
 
-            {item.citations.length > 0 && (
-              <p className="mt-2 text-xs text-ink-soft">
-                {item.citations.length} source
-                {item.citations.length === 1 ? "" : "s"} cited:{" "}
-                <span className="font-mono">
-                  {item.citations.map((id) => shortId(id)).join(", ")}
-                </span>
-                {item.model && <span> · {item.model}</span>}
-              </p>
-            )}
+      <CardContent className="flex flex-col gap-3">
+        {stage !== null && (
+          <div className="flex flex-col gap-2" aria-live="polite">
+            <SuggestionSkeleton />
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Spinner />
+              {STAGE_COPY[stage]}
+            </p>
+          </div>
+        )}
 
-            {item.status === "pending" && (
-              <div className="mt-3 space-y-2 border-t border-line pt-3">
-                {editing ? (
-                  <div>
-                    <label className={label} htmlFor={`suggestion-edit-${item.id}`}>
-                      Your reply
-                    </label>
-                    <textarea
+        {error && <ErrorAlert description={error} />}
+        {notice && (
+          <Alert>
+            <InfoIcon />
+            <AlertDescription>{notice}</AlertDescription>
+          </Alert>
+        )}
+
+        {suggestions.length === 0 && stage === null && (
+          <p className="text-sm text-muted-foreground">
+            No drafts yet. Generation answers only from this org&apos;s knowledge
+            base and refuses when the sources do not support an answer.
+          </p>
+        )}
+
+        <ul className="flex flex-col gap-3">
+          {suggestions.map((item) => (
+            <li key={item.id} className="flex flex-col gap-3 rounded-xl border p-4">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
+                <StatusBadge status={item.status} />
+                <span className="font-mono">#{shortId(item.id)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{formatDate(item.created_at)}</span>
+                {item.confidence !== null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      confidence {confidence(item.confidence)}
+                    </span>
+                  </>
+                )}
+                {item.groundedness !== null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      grounded {confidence(item.groundedness)}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {item.answer ? (
+                <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                  {item.answer}
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No answer drafted.{" "}
+                  {item.groundedness === null
+                    ? "The knowledge base has nothing on this topic."
+                    : "The draft could not be traced back to the sources."}
+                </p>
+              )}
+
+              {item.citations.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>
+                    {item.citations.length} source
+                    {item.citations.length === 1 ? "" : "s"} cited:
+                  </span>
+                  {item.citations.map((id) => (
+                    <Badge key={id} variant="outline" className="font-mono">
+                      {shortId(id)}
+                    </Badge>
+                  ))}
+                  {item.model && <span>· {item.model}</span>}
+                </div>
+              )}
+
+              {item.status === "pending" && (
+                <div className="flex flex-col gap-3">
+                  <Separator />
+                  {editing ? (
+                    <TextareaField
                       id={`suggestion-edit-${item.id}`}
-                      className={`${input} resize-y`}
+                      label="Your reply"
                       rows={5}
                       value={draft}
                       disabled={busyId !== null}
                       onChange={(event) => setDraft(event.target.value)}
                     />
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className={buttonSubtle}
-                    onClick={() => setEditing(true)}
-                    disabled={busyId !== null}
-                  >
-                    Edit before sending
-                  </button>
-                )}
-
-                <div className="flex flex-wrap items-end gap-2">
-                  <button
-                    type="button"
-                    className={buttonPrimary}
-                    onClick={() => void handleAccept(item)}
-                    disabled={busyId !== null || draft.trim().length === 0}
-                  >
-                    {busyId === item.id ? "Sending…" : "Accept and send"}
-                  </button>
-
-                  <div className="flex items-end gap-2">
+                  ) : (
                     <div>
-                      <label className={label} htmlFor={`suggestion-reason-${item.id}`}>
-                        Reason
-                      </label>
-                      <select
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEditing(true)}
+                        disabled={busyId !== null}
+                      >
+                        <PenLineIcon data-icon="inline-start" />
+                        Edit before sending
+                      </Button>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-end gap-2">
+                    <Button
+                      type="button"
+                      onClick={() => void handleAccept(item)}
+                      disabled={busyId !== null || draft.trim().length === 0}
+                    >
+                      {busyId === item.id && <Spinner data-icon="inline-start" />}
+                      Accept and send
+                    </Button>
+                    <div className="w-full sm:w-56">
+                      <SelectField
                         id={`suggestion-reason-${item.id}`}
-                        className={select}
+                        label="Reject reason"
+                        options={REJECT_REASONS}
                         value={reason}
                         disabled={busyId !== null}
-                        onChange={(event) => setReason(event.target.value as RejectReason)}
-                      >
-                        {REJECT_REASONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
+                        onValueChange={(value) =>
+                          setReason(value as RejectReason)
+                        }
+                      />
                     </div>
-                    <button
+                    <Button
                       type="button"
-                      className={buttonGhost}
+                      variant="outline"
                       onClick={() => void handleReject(item)}
                       disabled={busyId !== null}
                     >
                       Reject
-                    </button>
+                    </Button>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {item.status === "accepted" && item.edited_answer && (
-              <p className="mt-2 text-xs text-ink-soft">
-                Sent with your edits.
-              </p>
-            )}
-          </li>
-        ))}
-      </ul>
-    </section>
+              {item.status === "accepted" && item.edited_answer && (
+                <Badge variant="secondary" className="w-fit">
+                  Sent with your edits
+                </Badge>
+              )}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
   );
 }

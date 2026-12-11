@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CheckIcon } from "lucide-react";
 
 import {
   ApiError,
@@ -9,9 +10,28 @@ import {
   uploadKbDocument,
   type KbIngestResult,
 } from "@/lib/api";
-import { buttonPrimary, card, input, label } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { TextField, TextareaField } from "@/components/form-fields";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortId } from "@/lib/format";
-import { cn } from "@/lib/utils";
 
 type Mode = "paste" | "upload" | "url";
 type Meta = { product: string; version: string; locale: string };
@@ -79,55 +99,42 @@ function MetadataFields({
 }) {
   return (
     <div className="grid gap-3 sm:grid-cols-3">
-      <div>
-        <label className={label} htmlFor={`${idPrefix}-product`}>
-          Product <span className="font-normal">(optional)</span>
-        </label>
-        <input
-          id={`${idPrefix}-product`}
-          className={input}
-          maxLength={120}
-          value={meta.product}
-          disabled={disabled}
-          onChange={(event) => onChange({ product: event.target.value })}
-          placeholder="acme-cloud"
-        />
-      </div>
-      <div>
-        <label className={label} htmlFor={`${idPrefix}-version`}>
-          Version <span className="font-normal">(optional)</span>
-        </label>
-        <input
-          id={`${idPrefix}-version`}
-          className={input}
-          maxLength={64}
-          value={meta.version}
-          disabled={disabled}
-          onChange={(event) => onChange({ version: event.target.value })}
-          placeholder="2.4"
-        />
-      </div>
-      <div>
-        <label className={label} htmlFor={`${idPrefix}-locale`}>
-          Locale
-        </label>
-        <input
-          id={`${idPrefix}-locale`}
-          className={input}
-          maxLength={16}
-          value={meta.locale}
-          disabled={disabled}
-          onChange={(event) => onChange({ locale: event.target.value })}
-          placeholder="en"
-        />
-      </div>
+      <TextField
+        id={`${idPrefix}-product`}
+        label="Product"
+        optional
+        maxLength={120}
+        value={meta.product}
+        disabled={disabled}
+        onChange={(event) => onChange({ product: event.target.value })}
+        placeholder="acme-cloud"
+      />
+      <TextField
+        id={`${idPrefix}-version`}
+        label="Version"
+        optional
+        maxLength={64}
+        value={meta.version}
+        disabled={disabled}
+        onChange={(event) => onChange({ version: event.target.value })}
+        placeholder="2.4"
+      />
+      <TextField
+        id={`${idPrefix}-locale`}
+        label="Locale"
+        maxLength={16}
+        value={meta.locale}
+        disabled={disabled}
+        onChange={(event) => onChange({ locale: event.target.value })}
+        placeholder="en"
+      />
     </div>
   );
 }
 
 /**
- * Ingestion form: paste / upload / URL in one segmented control. Each mode owns
- * its form; metadata (product, version, locale) is kept across modes so a batch
+ * Ingestion form: paste / upload / URL in one tab set. Each mode owns its
+ * form; metadata (product, version, locale) is kept across modes so a batch
  * of documents for the same product does not need it re-typed.
  */
 export function KbIngest({
@@ -270,250 +277,201 @@ export function KbIngest({
   }
 
   return (
-    <section aria-labelledby="kb-ingest-heading" className={`${card} p-4`}>
-      <h2
-        id="kb-ingest-heading"
-        className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-      >
-        Ingest
-      </h2>
-      <p className="mt-1 mb-4 text-xs text-ink-soft">
-        Add source material to this organization&apos;s knowledge base.
-      </p>
+    <Card>
+      <CardHeader>
+        <CardTitle>Ingest</CardTitle>
+        <CardDescription>
+          Add source material to this organization&apos;s knowledge base.
+        </CardDescription>
+      </CardHeader>
 
-      <div
-        role="group"
-        aria-label="Ingestion method"
-        className="mb-4 flex flex-wrap gap-1 rounded-lg border border-line bg-surface p-1"
-      >
-        {MODES.map((item) => {
-          const selected = mode === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={selected}
-              aria-controls={`kb-panel-${item.id}`}
-              disabled={busy}
-              onClick={() => {
-                setMode(item.id);
-                setError(null);
-              }}
-              className={cn(
-                "flex-1 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
-                selected
-                  ? "bg-primary/10 text-primary"
-                  : "text-ink-soft hover:text-ink",
-              )}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <p className="mb-4 text-xs text-ink-soft">
-        {MODES.find((item) => item.id === mode)?.hint}
-      </p>
-
-      {/* Paste ------------------------------------------------------------ */}
-      <div id="kb-panel-paste" hidden={mode !== "paste"}>
-        <form onSubmit={submitPaste} className="space-y-3">
-          <div>
-            <label className={label} htmlFor="kb-paste-title">
-              Title
-            </label>
-            <input
-              id="kb-paste-title"
-              className={input}
-              maxLength={300}
-              required
-              value={pasteTitle}
-              disabled={busy}
-              onChange={(event) => setPasteTitle(event.target.value)}
-              placeholder="Refunds and duplicate charges"
-            />
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-paste-content">
-              Content
-            </label>
-            <textarea
-              id="kb-paste-content"
-              className={`${input} resize-y font-mono`}
-              rows={8}
-              required
-              value={pasteContent}
-              disabled={busy}
-              onChange={(event) => setPasteContent(event.target.value)}
-              placeholder={"# Refunds\n\nDuplicate charges are refunded within three business days…"}
-            />
-          </div>
-
-          <MetadataFields
-            idPrefix="kb-paste"
-            meta={meta}
-            onChange={updateMeta}
-            disabled={busy}
-          />
-
-          <button
-            type="submit"
-            className={`${buttonPrimary} w-full`}
-            disabled={busy || pasteTitle.trim().length === 0 || pasteContent.trim().length === 0}
-          >
-            {busyMode === "paste" ? "Ingesting…" : "Ingest text"}
-          </button>
-        </form>
-      </div>
-
-      {/* Upload ----------------------------------------------------------- */}
-      <div id="kb-panel-upload" hidden={mode !== "upload"}>
-        <form onSubmit={submitUpload} className="space-y-3">
-          <div>
-            <label className={label} htmlFor="kb-upload-file">
-              File
-            </label>
-            <input
-              id="kb-upload-file"
-              type="file"
-              required
-              accept=".pdf,.md,.markdown,.txt,.html,.htm,application/pdf,text/markdown,text/plain,text/html"
-              disabled={busy}
-              onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
-              className="block w-full cursor-pointer rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink-soft file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-surface-2 file:px-3 file:py-1 file:text-xs file:font-medium file:text-ink hover:file:text-primary focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
-            />
-            <p className="mt-1 text-xs text-ink-soft">
-              {uploadFile
-                ? `${uploadFile.name} · ${(uploadFile.size / 1024).toFixed(0)} KB`
-                : "PDF, Markdown, plain text or HTML · up to 20 MB."}
-            </p>
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-upload-title">
-              Title <span className="font-normal">(optional, defaults to the filename)</span>
-            </label>
-            <input
-              id="kb-upload-title"
-              className={input}
-              maxLength={300}
-              value={uploadTitle}
-              disabled={busy}
-              onChange={(event) => setUploadTitle(event.target.value)}
-              placeholder="Billing FAQ"
-            />
-          </div>
-
-          <MetadataFields
-            idPrefix="kb-upload"
-            meta={meta}
-            onChange={updateMeta}
-            disabled={busy}
-          />
-
-          <button
-            type="submit"
-            className={`${buttonPrimary} w-full`}
-            disabled={busy || uploadFile === null}
-          >
-            {busyMode === "upload" ? "Uploading…" : "Upload document"}
-          </button>
-        </form>
-      </div>
-
-      {/* URL -------------------------------------------------------------- */}
-      <div id="kb-panel-url" hidden={mode !== "url"}>
-        <form onSubmit={submitUrl} className="space-y-3">
-          <div>
-            <label className={label} htmlFor="kb-url-url">
-              Page URL
-            </label>
-            <input
-              id="kb-url-url"
-              className={input}
-              inputMode="url"
-              required
-              value={url}
-              disabled={busy}
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder="https://docs.example.com/billing/refunds"
-            />
-            <p className="mt-1 text-xs text-ink-soft">
-              One page per ingest. Private hosts, credentials and non-http(s) schemes are refused.
-            </p>
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-url-title">
-              Title <span className="font-normal">(optional, defaults to the page title)</span>
-            </label>
-            <input
-              id="kb-url-title"
-              className={input}
-              maxLength={300}
-              value={urlTitle}
-              disabled={busy}
-              onChange={(event) => setUrlTitle(event.target.value)}
-              placeholder="Refund policy"
-            />
-          </div>
-
-          <MetadataFields
-            idPrefix="kb-url"
-            meta={meta}
-            onChange={updateMeta}
-            disabled={busy}
-          />
-
-          <button
-            type="submit"
-            className={`${buttonPrimary} w-full`}
-            disabled={busy || url.trim().length === 0}
-          >
-            {busyMode === "url" ? "Fetching…" : "Fetch and ingest"}
-          </button>
-        </form>
-      </div>
-
-      {error && (
-        <p role="alert" className="mt-3 text-xs text-red-400">
-          {error}
-        </p>
-      )}
-
-      {result && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="mt-4 rounded-lg border border-primary/40 bg-primary/5 p-3"
+      <CardContent className="flex flex-col gap-4">
+        <Tabs
+          value={mode}
+          onValueChange={(value) => {
+            setMode(value as Mode);
+            setError(null);
+          }}
+          className="flex flex-col gap-3"
         >
-          <p className="text-sm text-ink">
-            {result.reused
-              ? "Already ingested — reused the existing document."
-              : "Document ingested."}
+          <TabsList className="grid w-full grid-cols-3">
+            {MODES.map((item) => (
+              <TabsTrigger key={item.id} value={item.id} disabled={busy}>
+                {item.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <p className="text-sm text-muted-foreground">
+            {MODES.find((item) => item.id === mode)?.hint}
           </p>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-soft">
-            <span>
-              doc{" "}
-              <span className="font-mono text-ink">#{shortId(result.document_id)}</span>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {result.chunk_count} chunk{result.chunk_count === 1 ? "" : "s"}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{result.source_type}</span>
-            <span aria-hidden="true">·</span>
-            <span>{result.status}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {result.embedding_model} · {result.dimensions}d
-            </span>
-          </p>
-        </div>
-      )}
-    </section>
+
+          {/* Paste ------------------------------------------------------------ */}
+          <TabsContent value="paste">
+            <form onSubmit={submitPaste} className="flex flex-col gap-4">
+              <FieldGroup className="gap-4">
+                <TextField
+                  id="kb-paste-title"
+                  label="Title"
+                  maxLength={300}
+                  required
+                  value={pasteTitle}
+                  disabled={busy}
+                  onChange={(event) => setPasteTitle(event.target.value)}
+                  placeholder="Refunds and duplicate charges"
+                />
+                <TextareaField
+                  id="kb-paste-content"
+                  label="Content"
+                  className="font-mono"
+                  rows={8}
+                  required
+                  value={pasteContent}
+                  disabled={busy}
+                  onChange={(event) => setPasteContent(event.target.value)}
+                  placeholder={"# Refunds\n\nDuplicate charges are refunded within three business days…"}
+                />
+              </FieldGroup>
+              <MetadataFields
+                idPrefix="kb-paste"
+                meta={meta}
+                onChange={updateMeta}
+                disabled={busy}
+              />
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={busy || pasteTitle.trim().length === 0 || pasteContent.trim().length === 0}
+              >
+                {busyMode === "paste" && <Spinner data-icon="inline-start" />}
+                {busyMode === "paste" ? "Ingesting…" : "Ingest text"}
+              </Button>
+            </form>
+          </TabsContent>
+
+          {/* Upload ----------------------------------------------------------- */}
+          <TabsContent value="upload">
+            <form onSubmit={submitUpload} className="flex flex-col gap-4">
+              <FieldGroup className="gap-4">
+                <Field>
+                  <FieldLabel htmlFor="kb-upload-file">File</FieldLabel>
+                  <Input
+                    id="kb-upload-file"
+                    type="file"
+                    required
+                    accept=".pdf,.md,.markdown,.txt,.html,.htm,application/pdf,text/markdown,text/plain,text/html"
+                    disabled={busy}
+                    onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
+                  />
+                  <FieldDescription>
+                    {uploadFile
+                      ? `${uploadFile.name} · ${(uploadFile.size / 1024).toFixed(0)} KB`
+                      : "PDF, Markdown, plain text or HTML · up to 20 MB."}
+                  </FieldDescription>
+                </Field>
+                <TextField
+                  id="kb-upload-title"
+                  label="Title"
+                  optional
+                  description="Defaults to the filename."
+                  maxLength={300}
+                  value={uploadTitle}
+                  disabled={busy}
+                  onChange={(event) => setUploadTitle(event.target.value)}
+                  placeholder="Billing FAQ"
+                />
+              </FieldGroup>
+              <MetadataFields
+                idPrefix="kb-upload"
+                meta={meta}
+                onChange={updateMeta}
+                disabled={busy}
+              />
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={busy || uploadFile === null}
+              >
+                {busyMode === "upload" && <Spinner data-icon="inline-start" />}
+                {busyMode === "upload" ? "Uploading…" : "Upload document"}
+              </Button>
+            </form>
+          </TabsContent>
+
+          {/* URL -------------------------------------------------------------- */}
+          <TabsContent value="url">
+            <form onSubmit={submitUrl} className="flex flex-col gap-4">
+              <FieldGroup className="gap-4">
+                <TextField
+                  id="kb-url-url"
+                  label="Page URL"
+                  inputMode="url"
+                  required
+                  value={url}
+                  disabled={busy}
+                  onChange={(event) => setUrl(event.target.value)}
+                  placeholder="https://docs.example.com/billing/refunds"
+                  description="One page per ingest. Private hosts, credentials and non-http(s) schemes are refused."
+                />
+                <TextField
+                  id="kb-url-title"
+                  label="Title"
+                  optional
+                  description="Defaults to the page title."
+                  maxLength={300}
+                  value={urlTitle}
+                  disabled={busy}
+                  onChange={(event) => setUrlTitle(event.target.value)}
+                  placeholder="Refund policy"
+                />
+              </FieldGroup>
+              <MetadataFields
+                idPrefix="kb-url"
+                meta={meta}
+                onChange={updateMeta}
+                disabled={busy}
+              />
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={busy || url.trim().length === 0}
+              >
+                {busyMode === "url" && <Spinner data-icon="inline-start" />}
+                {busyMode === "url" ? "Fetching…" : "Fetch and ingest"}
+              </Button>
+            </form>
+          </TabsContent>
+        </Tabs>
+
+        {error && <ErrorAlert description={error} />}
+
+        {result && (
+          <Alert>
+            <CheckIcon />
+            <AlertTitle>
+              {result.reused
+                ? "Already ingested — reused the existing document."
+                : "Document ingested."}
+            </AlertTitle>
+            <AlertDescription>
+              <div className="flex flex-wrap gap-1.5">
+                <Badge variant="outline" className="font-mono">
+                  doc #{shortId(result.document_id)}
+                </Badge>
+                <Badge variant="secondary" className="tabular-nums">
+                  {result.chunk_count} chunk{result.chunk_count === 1 ? "" : "s"}
+                </Badge>
+                <Badge variant="outline">{result.source_type}</Badge>
+                <Badge variant="secondary" className="capitalize">
+                  {result.status}
+                </Badge>
+                <Badge variant="outline">
+                  {result.embedding_model} · {result.dimensions}d
+                </Badge>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+      </CardContent>
+    </Card>
   );
 }

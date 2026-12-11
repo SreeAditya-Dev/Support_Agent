@@ -2,10 +2,31 @@
 
 import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
+import { SearchIcon, SearchXIcon } from "lucide-react";
 
 import { ApiError, searchKb, type KbSearchHit } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { buttonPrimary, card, input, label } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { TextField } from "@/components/form-fields";
+import { SearchResultsSkeleton } from "@/components/skeletons";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { shortId } from "@/lib/format";
 
 function clampInt(raw: string, min: number, max: number, fallback: number): number {
@@ -76,26 +97,20 @@ export function KbSearch() {
   }
 
   return (
-    <section aria-labelledby="kb-search-heading" className={`${card} p-4`}>
-      <h2
-        id="kb-search-heading"
-        className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-      >
-        Search
-      </h2>
-      <p className="mt-1 mb-4 text-xs text-ink-soft">
-        Hybrid retrieval (pgvector + full-text → RRF). Filters apply before
-        ranking.
-      </p>
+    <Card>
+      <CardHeader>
+        <CardTitle>Search</CardTitle>
+        <CardDescription>
+          Hybrid retrieval (pgvector + full-text → RRF). Filters apply before
+          ranking.
+        </CardDescription>
+      </CardHeader>
 
-      <form onSubmit={onSubmit} className="space-y-3">
-        <div>
-          <label className={label} htmlFor="kb-search-query">
-            Query
-          </label>
-          <input
+      <CardContent className="flex flex-col gap-4">
+        <form onSubmit={onSubmit} className="flex flex-col gap-4">
+          <TextField
             id="kb-search-query"
-            className={input}
+            label="Query"
             required
             maxLength={4000}
             value={query}
@@ -103,61 +118,38 @@ export function KbSearch() {
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Why was I charged twice for the same order?"
           />
-        </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div>
-            <label className={label} htmlFor="kb-search-product">
-              Product
-            </label>
-            <input
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <TextField
               id="kb-search-product"
-              className={input}
+              label="Product"
               maxLength={120}
               value={product}
               disabled={pending}
               onChange={(event) => setProduct(event.target.value)}
               placeholder="Any"
             />
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-search-version">
-              Version
-            </label>
-            <input
+            <TextField
               id="kb-search-version"
-              className={input}
+              label="Version"
               maxLength={64}
               value={version}
               disabled={pending}
               onChange={(event) => setVersion(event.target.value)}
               placeholder="Any"
             />
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-search-locale">
-              Locale
-            </label>
-            <input
+            <TextField
               id="kb-search-locale"
-              className={input}
+              label="Locale"
               maxLength={16}
               value={localeFilter}
               disabled={pending}
               onChange={(event) => setLocaleFilter(event.target.value)}
               placeholder="Any"
             />
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-search-top-k">
-              Top K
-            </label>
-            <input
+            <TextField
               id="kb-search-top-k"
-              className={input}
+              label="Top K"
               type="number"
               min={1}
               max={50}
@@ -166,15 +158,9 @@ export function KbSearch() {
               disabled={pending}
               onChange={(event) => setTopK(event.target.value)}
             />
-          </div>
-
-          <div>
-            <label className={label} htmlFor="kb-search-max-per-doc">
-              Per document
-            </label>
-            <input
+            <TextField
               id="kb-search-max-per-doc"
-              className={input}
+              label="Per document"
               type="number"
               min={1}
               max={20}
@@ -184,103 +170,127 @@ export function KbSearch() {
               onChange={(event) => setMaxPerDocument(event.target.value)}
             />
           </div>
-        </div>
 
-        <button
-          type="submit"
-          className={buttonPrimary}
-          disabled={pending || query.trim().length === 0}
-        >
-          {pending ? "Searching…" : "Run search"}
-        </button>
-      </form>
+          <div>
+            <Button
+              type="submit"
+              disabled={pending || query.trim().length === 0}
+            >
+              {pending ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <SearchIcon data-icon="inline-start" />
+              )}
+              {pending ? "Searching…" : "Run search"}
+            </Button>
+          </div>
+        </form>
 
-      {error && (
-        <p role="alert" className="mt-3 text-xs text-red-400">
-          {error}
-        </p>
-      )}
+        {error && <ErrorAlert description={error} />}
 
-      <div aria-busy={pending} className="mt-4">
-        {/* Announce a short summary; the result list itself is not a live region. */}
-        <p role="status" aria-live="polite" className="sr-only">
-          {pending
-            ? "Searching the knowledge base."
-            : hits === null
-              ? ""
-              : `${hits.length} hit${hits.length === 1 ? "" : "s"} found.`}
-        </p>
-
-        {pending && <p className="text-sm text-ink-soft">Searching chunks…</p>}
-
-        {!pending && hits === null && (
-          <p className="text-sm text-ink-soft">
-            Run a query to see which chunks the retriever returns.
+        <div aria-busy={pending}>
+          {/* Announce a short summary; the result list itself is not a live region. */}
+          <p role="status" aria-live="polite" className="sr-only">
+            {pending
+              ? "Searching the knowledge base."
+              : hits === null
+                ? ""
+                : `${hits.length} hit${hits.length === 1 ? "" : "s"} found.`}
           </p>
-        )}
 
-        {!pending && hits !== null && hits.length === 0 && (
-          <p className="text-sm text-ink-soft">
-            No chunks matched. If the topic is new, ingest a document above and
-            search again. Active filters also narrow results — clear product,
-            version or locale to widen the net.
-          </p>
-        )}
+          {pending && <SearchResultsSkeleton />}
 
-        {!pending && hits !== null && hits.length > 0 && (
-          <>
-            <p className="mb-3 text-xs text-ink-soft">
-              {hits.length} hit{hits.length === 1 ? "" : "s"}
-            </p>
-            <ol className="list-decimal space-y-3 pl-5 marker:text-xs marker:text-ink-soft">
-              {hits.map((hit) => (
-                <li key={hit.chunk_id}>
-                  <div className="rounded-lg border border-line bg-surface p-3">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium break-words text-ink">
-                          {hit.document_title ?? "Untitled document"}
-                        </p>
-                        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-soft">
-                          {hit.document_id && (
-                            <span className="font-mono">
-                              #{shortId(hit.document_id)}
-                            </span>
-                          )}
-                          {hit.section_path && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{hit.section_path}</span>
-                            </>
-                          )}
-                          {hit.chunk_index !== null && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>chunk {hit.chunk_index}</span>
-                            </>
-                          )}
-                        </p>
+          {!pending && hits === null && (
+            <Empty className="p-6">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <SearchIcon />
+                </EmptyMedia>
+                <EmptyTitle>No query yet</EmptyTitle>
+                <EmptyDescription>
+                  Run a query to see which chunks the retriever returns.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+
+          {!pending && hits !== null && hits.length === 0 && (
+            <Empty className="p-6">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <SearchXIcon />
+                </EmptyMedia>
+                <EmptyTitle>No chunks matched</EmptyTitle>
+                <EmptyDescription>
+                  If the topic is new, ingest a document above and search again.
+                  Active filters also narrow results — clear product, version or
+                  locale to widen the net.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+
+          {!pending && hits !== null && hits.length > 0 && (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-muted-foreground">
+                {hits.length} hit{hits.length === 1 ? "" : "s"}
+              </p>
+              <ol className="flex flex-col gap-3">
+                {hits.map((hit) => (
+                  <li key={hit.chunk_id}>
+                    <article className="flex flex-col gap-2 rounded-xl border p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <p className="text-sm font-medium break-words">
+                            {hit.document_title ?? "Untitled document"}
+                          </p>
+                          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                            {hit.document_id && (
+                              <span className="font-mono">
+                                #{shortId(hit.document_id)}
+                              </span>
+                            )}
+                            {hit.section_path && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{hit.section_path}</span>
+                              </>
+                            )}
+                            {hit.chunk_index !== null && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums">
+                                  chunk {hit.chunk_index}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </div>
+                        <Badge className="shrink-0 font-mono tabular-nums">
+                          RRF {hit.score.toFixed(4)}
+                        </Badge>
                       </div>
-                      <span className="shrink-0 rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                        RRF {hit.score.toFixed(4)}
-                      </span>
-                    </div>
 
-                    <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-ink-soft">
-                      <span>vector {score(hit.vector_score, 4)}</span>
-                      <span>text {score(hit.text_score, 4)}</span>
-                    </p>
+                      <div className="flex flex-wrap gap-1.5 font-mono text-xs text-muted-foreground">
+                        <Badge variant="outline" className="tabular-nums">
+                          vector {score(hit.vector_score, 4)}
+                        </Badge>
+                        <Badge variant="outline" className="tabular-nums">
+                          text {score(hit.text_score, 4)}
+                        </Badge>
+                      </div>
 
-                    <p className="mt-2 text-sm whitespace-pre-wrap text-ink-soft">
-                      {hit.text}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </>
-        )}
-      </div>
-    </section>
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                        {hit.text}
+                      </p>
+                    </article>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

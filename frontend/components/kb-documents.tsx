@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { BookOpenIcon, CheckIcon, RefreshCwIcon } from "lucide-react";
 
 import {
   ApiError,
@@ -11,10 +12,33 @@ import {
   type KbDocumentStatus,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { buttonSubtle, card, label, select } from "@/lib/classes";
-import { formatDate, shortId } from "@/lib/format";
 
+import { ErrorAlert } from "@/components/error-alert";
+import { SelectField } from "@/components/form-fields";
 import { KbStatusBadge } from "@/components/kb-status-badge";
+import { DocumentListSkeleton } from "@/components/skeletons";
+import {
+  Alert,
+  AlertDescription,
+} from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { formatDate, shortId } from "@/lib/format";
 
 type ListState = "loading" | "ready" | "error";
 type StatusFilter = KbDocumentStatus | "all";
@@ -26,7 +50,10 @@ const STATUS_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: "failed", label: "Failed" },
 ];
 
-const LIMIT_OPTIONS = [25, 50, 100];
+const LIMIT_OPTIONS = [25, 50, 100].map((value) => ({
+  value: String(value),
+  label: `${value} documents`,
+}));
 
 /**
  * Document inventory for the knowledge base. `refreshToken` is bumped by the
@@ -114,182 +141,156 @@ export function KbDocuments({ refreshToken }: { refreshToken: number }) {
   }
 
   return (
-    <section aria-labelledby="kb-documents-heading" className={`${card} p-4`}>
-      <div className="mb-4 flex items-center justify-between gap-2">
-        <h2
-          id="kb-documents-heading"
-          className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          Documents
-        </h2>
-        <button
-          type="button"
-          className={buttonSubtle}
-          onClick={() => setReloadToken((token) => token + 1)}
-          aria-label="Refresh document list"
-        >
-          Refresh
-        </button>
-      </div>
-
-      <div className="mb-4 grid grid-cols-2 gap-3">
-        <div>
-          <label className={label} htmlFor="kb-status-filter">
-            Status
-          </label>
-          <select
-            id="kb-status-filter"
-            className={select}
-            value={statusFilter}
-            onChange={(event) =>
-              setStatusFilter(event.target.value as StatusFilter)
-            }
-          >
-            {STATUS_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className={label} htmlFor="kb-document-limit">
-            Show
-          </label>
-          <select
-            id="kb-document-limit"
-            className={select}
-            value={limit}
-            onChange={(event) => setLimit(Number(event.target.value))}
-          >
-            {LIMIT_OPTIONS.map((value) => (
-              <option key={value} value={value}>
-                {value} documents
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div aria-live="polite" aria-busy={state === "loading"}>
-        {state === "loading" && (
-          <p className="text-sm text-ink-soft">Loading documents…</p>
-        )}
-
-        {state === "error" && (
-          <div role="alert" className="text-sm text-red-400">
-            <p>{loadError}</p>
-            <button
-              type="button"
-              className={`${buttonSubtle} mt-2`}
-              onClick={() => setReloadToken((token) => token + 1)}
-            >
-              Try again
-            </button>
+    <Card>
+      <CardHeader>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle>Documents</CardTitle>
+            <CardDescription>
+              {state === "ready"
+                ? `${documents.length} shown${statusFilter === "all" ? "" : ` · ${statusFilter}`}`
+                : "Everything this organization can answer from."}
+            </CardDescription>
           </div>
-        )}
-
-        {state === "ready" && documents.length === 0 && (
-          <div className="text-sm text-ink-soft">
-            {statusFilter === "all" ? (
-              <p>
-                No documents yet. Ingest one with paste, upload, or a URL to make
-                it searchable.
-              </p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setReloadToken((token) => token + 1)}
+            disabled={state === "loading"}
+            aria-label="Refresh document list"
+          >
+            {state === "loading" ? (
+              <Spinner data-icon="inline-start" />
             ) : (
-              <p>No {statusFilter} documents. Try another status filter.</p>
+              <RefreshCwIcon data-icon="inline-start" />
             )}
-          </div>
-        )}
+            Refresh
+          </Button>
+        </div>
+      </CardHeader>
 
-        {state === "ready" && documents.length > 0 && (
-          <ul className="divide-y divide-line">
-            {documents.map((doc) => (
-              <li key={doc.id} className="py-3 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium break-words text-ink">
-                      {doc.title}
-                    </p>
-                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-soft">
-                      <span className="font-mono">#{shortId(doc.id)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{doc.source_type}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {doc.chunk_count} chunk
-                        {doc.chunk_count === 1 ? "" : "s"}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatDate(doc.updated_at)}</span>
-                      {doc.product && (
-                        <>
-                          <span aria-hidden="true">·</span>
+      <CardContent className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <SelectField
+            id="kb-status-filter"
+            label="Status"
+            options={STATUS_OPTIONS}
+            value={statusFilter}
+            disabled={state === "loading"}
+            onValueChange={(value) =>
+              setStatusFilter(value as StatusFilter)
+            }
+          />
+          <SelectField
+            id="kb-document-limit"
+            label="Show"
+            options={LIMIT_OPTIONS}
+            value={String(limit)}
+            disabled={state === "loading"}
+            onValueChange={(value) => setLimit(Number(value))}
+          />
+        </div>
+
+        <div aria-live="polite" aria-busy={state === "loading"}>
+          {state === "loading" && <DocumentListSkeleton />}
+
+          {state === "error" && (
+            <ErrorAlert
+              description={loadError ?? "Could not load documents."}
+              onRetry={() => setReloadToken((token) => token + 1)}
+            />
+          )}
+
+          {state === "ready" && documents.length === 0 && (
+            <Empty className="p-6 md:p-8">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <BookOpenIcon />
+                </EmptyMedia>
+                <EmptyTitle>No documents</EmptyTitle>
+                <EmptyDescription>
+                  {statusFilter === "all"
+                    ? "Ingest one with paste, upload, or a URL to make it searchable."
+                    : `No ${statusFilter} documents. Try another status filter.`}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+
+          {state === "ready" && documents.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {documents.map((doc) => (
+                <li
+                  key={doc.id}
+                  className="flex flex-col gap-3 rounded-xl border p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <p className="text-sm font-medium break-words">{doc.title}</p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Badge variant="outline" className="font-mono">
+                          #{shortId(doc.id)}
+                        </Badge>
+                        <Badge variant="secondary">{doc.source_type}</Badge>
+                        <Badge variant="outline" className="tabular-nums">
+                          {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
+                        </Badge>
+                        <span className="tabular-nums">{formatDate(doc.updated_at)}</span>
+                        {doc.product && (
                           <span>
                             {doc.product}
                             {doc.version ? ` ${doc.version}` : ""}
                           </span>
-                        </>
-                      )}
-                      <span aria-hidden="true">·</span>
-                      <span>{doc.locale}</span>
-                    </p>
-                    {doc.source_url && (
-                      <p className="mt-1 truncate text-xs">
+                        )}
+                        <span>{doc.locale}</span>
+                      </div>
+                      {doc.source_url && (
                         <a
                           href={doc.source_url}
                           target="_blank"
                           rel="noreferrer noopener"
-                          className="text-primary underline-offset-2 transition-colors hover:text-ink hover:underline"
+                          className="text-xs break-all text-primary underline-offset-4 transition-colors hover:text-accent-foreground hover:underline"
                         >
                           {doc.source_url}
                         </a>
-                      </p>
-                    )}
-                  </div>
+                      )}
+                    </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    <KbStatusBadge status={doc.status} />
-                    <button
-                      type="button"
-                      className={buttonSubtle}
-                      disabled={busyId !== null}
-                      onClick={() => void handleReindex(doc)}
-                      aria-label={`Reindex ${doc.title}`}
-                    >
-                      {busyId === doc.id ? "Reindexing…" : "Reindex"}
-                    </button>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <KbStatusBadge status={doc.status} />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busyId !== null}
+                        onClick={() => void handleReindex(doc)}
+                        aria-label={`Reindex ${doc.title}`}
+                      >
+                        {busyId === doc.id ? (
+                          <Spinner data-icon="inline-start" />
+                        ) : (
+                          <RefreshCwIcon data-icon="inline-start" />
+                        )}
+                        {busyId === doc.id ? "Reindexing…" : "Reindex"}
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              </li>
-            ))}
-          </ul>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {actionError && <ErrorAlert description={actionError} />}
+
+        {notice && (
+          <Alert>
+            <CheckIcon />
+            <AlertDescription>{notice}</AlertDescription>
+          </Alert>
         )}
-      </div>
-
-      {actionError && (
-        <p role="alert" className="mt-3 text-xs text-red-400">
-          {actionError}
-        </p>
-      )}
-
-      {notice && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="mt-3 text-xs text-ink-soft"
-        >
-          {notice}
-        </p>
-      )}
-
-      {state === "ready" && documents.length > 0 && (
-        <p className="mt-3 text-xs text-ink-soft">
-          {documents.length} shown
-          {statusFilter === "all" ? "" : ` · ${statusFilter}`}
-        </p>
-      )}
-    </section>
+      </CardContent>
+    </Card>
   );
 }

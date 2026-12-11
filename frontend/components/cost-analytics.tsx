@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { RefreshCwIcon, ReceiptTextIcon } from "lucide-react";
 
 import {
   ApiError,
@@ -8,7 +9,34 @@ import {
   type CostAnalytics,
   type CostBreakdownRow,
 } from "@/lib/api";
-import { buttonSubtle, card } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { TableSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -44,11 +72,13 @@ function Breakdown({
 }) {
   if (rows.length === 0) {
     return (
-      <div>
-        <h3 className="mb-2 text-xs font-semibold tracking-wide text-ink-soft uppercase">
+      <div className="flex flex-col gap-2 rounded-xl border p-4">
+        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {title}
         </h3>
-        <p className="text-xs text-ink-soft">No calls recorded in this window.</p>
+        <p className="text-sm text-muted-foreground">
+          No calls recorded in this window.
+        </p>
       </div>
     );
   }
@@ -56,52 +86,53 @@ function Breakdown({
   const total = rows.reduce((sum, row) => sum + row.cost_usd, 0);
 
   return (
-    <div>
-      <h3 className="mb-2 text-xs font-semibold tracking-wide text-ink-soft uppercase">
+    <div className="flex flex-col gap-2 rounded-xl border pt-4">
+      <h3 className="px-4 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
         {title}
       </h3>
-      <table className="w-full text-left text-xs">
-        <thead>
-          <tr className="text-ink-soft">
-            <th scope="col" className="pb-1 font-medium">
+      <Table>
+        <TableCaption className="sr-only">
+          {title} — calls, tokens, spend and share of the window.
+        </TableCaption>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-4">
               {title === "By purpose" ? "Purpose" : "Model"}
-            </th>
-            <th scope="col" className="pb-1 text-right font-medium">
-              Calls
-            </th>
-            <th scope="col" className="pb-1 text-right font-medium">
-              Tokens
-            </th>
-            <th scope="col" className="pb-1 text-right font-medium">
-              Cost
-            </th>
-            <th scope="col" className="pb-1 text-right font-medium">
-              Share
-            </th>
-          </tr>
-        </thead>
-        <tbody>
+            </TableHead>
+            <TableHead className="text-right">Calls</TableHead>
+            <TableHead className="text-right">Tokens</TableHead>
+            <TableHead className="text-right">Cost</TableHead>
+            <TableHead className="pr-4 text-right">Share</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map((row) => (
-            <tr key={row.label} className="border-t border-line">
-              <td className="py-1 text-ink">
+            <TableRow key={row.label}>
+              <TableCell
+                className={
+                  labelFor
+                    ? "max-w-40 truncate pl-4"
+                    : "max-w-40 truncate pl-4 font-mono text-xs"
+                }
+              >
                 {labelFor ? labelFor(row.label) : row.label}
-              </td>
-              <td className="py-1 text-right tabular-nums text-ink-soft">
+              </TableCell>
+              <TableCell className="text-right tabular-nums text-muted-foreground">
                 {row.calls}
-              </td>
-              <td className="py-1 text-right tabular-nums text-ink-soft">
+              </TableCell>
+              <TableCell className="text-right tabular-nums text-muted-foreground">
                 {tokens(row.input_tokens + row.output_tokens)}
-              </td>
-              <td className="py-1 text-right tabular-nums text-ink">
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
                 {usd(row.cost_usd)}
-              </td>
-              <td className="py-1 text-right tabular-nums text-ink-soft">
+              </TableCell>
+              <TableCell className="pr-4 text-right tabular-nums text-muted-foreground">
                 {total > 0 ? `${((row.cost_usd / total) * 100).toFixed(0)}%` : "—"}
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   );
 }
@@ -131,6 +162,8 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
         setError("Your session expired. Sign in again.");
       } else if (cause instanceof ApiError && cause.status === 403) {
         setError("Only owners and agents can see cost analytics.");
+      } else if (cause instanceof ApiError) {
+        setError(cause.message);
       } else {
         setError("Could not load cost analytics.");
       }
@@ -143,84 +176,108 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
   }, [load]);
 
   return (
-    <section aria-labelledby="cost-heading" className={`${card} p-4`}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2
-          id="cost-heading"
-          className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          Model spend
-        </h2>
-        <button
-          type="button"
-          className={buttonSubtle}
-          onClick={() => void load()}
-          disabled={state === "loading"}
-        >
-          {state === "loading" ? "Loading…" : "Refresh"}
-        </button>
-      </div>
-
-      {state === "error" && (
-        <p role="alert" className="text-xs text-red-400">
-          {error}
-        </p>
-      )}
-
-      {state === "ready" && data && data.total_calls === 0 && (
-        <p className="text-xs text-ink-soft">
-          No model calls in this window. Routing ran, but nothing recorded a
-          call — check that the ledger is wired for the providers you use.
-        </p>
-      )}
-
-      {state === "ready" && data && data.total_calls > 0 && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div>
-              <p className="text-[11px] tracking-wide text-ink-soft uppercase">
-                Total spend
-              </p>
-              <p className="text-lg font-semibold tabular-nums">
-                {usd(data.total_cost_usd)}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] tracking-wide text-ink-soft uppercase">
-                Per ticket
-              </p>
-              <p className="text-lg font-semibold tabular-nums">
-                {data.cost_per_ticket === null ? "—" : usd(data.cost_per_ticket)}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] tracking-wide text-ink-soft uppercase">
-                Calls
-              </p>
-              <p className="text-lg font-semibold tabular-nums">
-                {data.total_calls}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] tracking-wide text-ink-soft uppercase">
-                Tickets billed
-              </p>
-              <p className="text-lg font-semibold tabular-nums">
-                {data.tickets_with_calls}
-              </p>
-            </div>
+    <Card>
+      <CardHeader>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle>Model spend</CardTitle>
+            <CardDescription>
+              Every recorded model call in the selected window.
+            </CardDescription>
           </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Breakdown
-              title="By purpose"
-              rows={data.by_purpose}
-              labelFor={(key) => PURPOSE_COPY[key] ?? key}
-            />
-            <Breakdown title="By model" rows={data.by_model} />
-          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => void load()}
+            disabled={state === "loading"}
+            aria-label="Refresh cost analytics"
+          >
+            {state === "loading" ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RefreshCwIcon data-icon="inline-start" />
+            )}
+            Refresh
+          </Button>
         </div>
-      )}
-    </section>
+      </CardHeader>
+
+      <CardContent aria-live="polite" aria-busy={state === "loading"}>
+        {state === "loading" && <TableSkeleton rows={3} />}
+
+        {state === "error" && (
+          <ErrorAlert
+            description={error ?? "Could not load cost analytics."}
+            onRetry={() => void load()}
+          />
+        )}
+
+        {state === "ready" && data && data.total_calls === 0 && (
+          <Empty className="p-6 md:p-8">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <ReceiptTextIcon />
+              </EmptyMedia>
+              <EmptyTitle>No model calls</EmptyTitle>
+              <EmptyDescription>
+                Routing ran, but nothing recorded a call — check that the ledger
+                is wired for the providers you use.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+
+        {state === "ready" && data && data.total_calls > 0 && (
+          <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="flex flex-col gap-0.5">
+                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                  Total spend
+                </p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {usd(data.total_cost_usd)}
+                </p>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                  Per ticket
+                </p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {data.cost_per_ticket === null
+                    ? "—"
+                    : usd(data.cost_per_ticket)}
+                </p>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                  Calls
+                </p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {data.total_calls.toLocaleString("en")}
+                </p>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                  Tickets billed
+                </p>
+                <p className="text-lg font-semibold tabular-nums">
+                  {data.tickets_with_calls.toLocaleString("en")}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Breakdown
+                title="By purpose"
+                rows={data.by_purpose}
+                labelFor={(key) => PURPOSE_COPY[key] ?? key}
+              />
+              <Breakdown title="By model" rows={data.by_model} />
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

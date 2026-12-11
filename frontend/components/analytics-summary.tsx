@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { RefreshCwIcon } from "lucide-react";
 
 import {
   ApiError,
@@ -9,7 +10,18 @@ import {
   type AnalyticsSummary,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { buttonSubtle, card } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { StatsSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -42,14 +54,14 @@ function Stat({
   hint?: string;
 }) {
   return (
-    <div className={`${card} p-4`}>
-      <p className="text-xs font-medium tracking-wide text-ink-soft uppercase">
+    <div className="flex flex-col gap-1 rounded-xl border bg-muted/30 p-4">
+      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {statLabel}
       </p>
-      <p className="mt-2 text-2xl font-semibold tracking-tight text-ink tabular-nums">
+      <p className="text-2xl font-semibold tracking-tight tabular-nums">
         {value}
       </p>
-      {hint && <p className="mt-1 text-xs text-ink-soft">{hint}</p>}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }
@@ -105,87 +117,86 @@ export function AnalyticsSummaryPanel() {
     };
   }, [reloadToken, handleSessionLost]);
 
-  return (
-    <section aria-labelledby="analytics-summary-heading" className={`${card} p-4`}>
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2
-            id="analytics-summary-heading"
-            className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-          >
-            Feedback &amp; outcomes
-          </h2>
-          <p className="mt-1 text-xs text-ink-soft">
-            Deflection, containment, CSAT, reopens and first response across the
-            org.
-          </p>
-        </div>
+  const reload = useCallback(() => {
+    setReloadToken((token) => token + 1);
+  }, []);
 
-        <div className="flex items-end gap-2">
-          <button
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle>Feedback &amp; outcomes</CardTitle>
+            <CardDescription>
+              Deflection, containment, CSAT, reopens and first response across
+              the org.
+            </CardDescription>
+          </div>
+          <Button
             type="button"
-            className={buttonSubtle}
-            onClick={() => setReloadToken((token) => token + 1)}
+            variant="ghost"
+            size="sm"
+            onClick={reload}
+            disabled={state === "loading"}
             aria-label="Refresh summary analytics"
           >
+            {state === "loading" ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RefreshCwIcon data-icon="inline-start" />
+            )}
             Refresh
-          </button>
+          </Button>
         </div>
-      </div>
+      </CardHeader>
 
-      <div aria-live="polite" aria-busy={state === "loading"}>
+      <CardContent aria-live="polite" aria-busy={state === "loading"}>
         {state === "loading" && (
-          <p className="text-sm text-ink-soft">Loading summary analytics…</p>
+          <StatsSkeleton count={6} className="lg:grid-cols-3" />
         )}
 
         {state === "error" && (
-          <div role="alert" className="text-sm text-red-400">
-            <p>{error}</p>
-            <button
-              type="button"
-              className={`${buttonSubtle} mt-2`}
-              onClick={() => setReloadToken((token) => token + 1)}
-            >
-              Try again
-            </button>
+          <ErrorAlert
+            description={error ?? "Could not load summary analytics."}
+            onRetry={reload}
+          />
+        )}
+
+        {state === "ready" && data && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <Stat
+              label="Deflection rate"
+              value={percent(data.deflection_rate)}
+              hint="Resolved without agent involvement"
+            />
+            <Stat
+              label="Containment rate"
+              value={percent(data.containment_rate)}
+              hint="Contained by automation"
+            />
+            <Stat
+              label="CSAT"
+              value={score(data.csat)}
+              hint="Customer satisfaction (0–5)"
+            />
+            <Stat
+              label="Reopen rate"
+              value={percent(data.reopen_rate)}
+              hint="Reopened after resolution"
+            />
+            <Stat
+              label="Time to first response"
+              value={duration(data.time_to_first_response)}
+              hint="Median first reply"
+            />
+            <Stat
+              label="Human touch rate"
+              value={percent(data.human_touch_rate)}
+              hint="Needed a human"
+            />
           </div>
         )}
-      </div>
-
-      {state === "ready" && data && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <Stat
-            label="Deflection rate"
-            value={percent(data.deflection_rate)}
-            hint="Resolved without agent involvement"
-          />
-          <Stat
-            label="Containment rate"
-            value={percent(data.containment_rate)}
-            hint="Contained by automation"
-          />
-          <Stat
-            label="CSAT"
-            value={score(data.csat)}
-            hint="Customer satisfaction (0–5)"
-          />
-          <Stat
-            label="Reopen rate"
-            value={percent(data.reopen_rate)}
-            hint="Reopened after resolution"
-          />
-          <Stat
-            label="Time to first response"
-            value={duration(data.time_to_first_response)}
-            hint="Median first reply"
-          />
-          <Stat
-            label="Human touch rate"
-            value={percent(data.human_touch_rate)}
-            hint="Needed a human"
-          />
-        </div>
-      )}
-    </section>
+      </CardContent>
+    </Card>
   );
 }

@@ -1,11 +1,20 @@
-import type { KbDocumentStatus } from "@/lib/api";
-import { badge } from "@/lib/classes";
-import { cn } from "@/lib/utils";
+import {
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleXIcon,
+  type LucideIcon,
+} from "lucide-react";
 
-const STATUS_STYLES: Record<KbDocumentStatus, string> = {
-  ready: "border-primary/40 bg-primary/10 text-primary",
-  pending: "border-line bg-surface text-ink-soft",
-  failed: "border-red-400/40 bg-red-400/10 text-red-400",
+import type { KbDocumentStatus } from "@/lib/api";
+import { Badge } from "@/components/ui/badge";
+
+const STATUS_META: Record<
+  KbDocumentStatus,
+  { label: string; icon: LucideIcon; variant: "default" | "secondary" | "destructive" }
+> = {
+  ready: { label: "Ready", icon: CircleCheckIcon, variant: "default" },
+  pending: { label: "Pending", icon: CircleDashedIcon, variant: "secondary" },
+  failed: { label: "Failed", icon: CircleXIcon, variant: "destructive" },
 };
 
 export function KbStatusBadge({
@@ -15,7 +24,13 @@ export function KbStatusBadge({
   status: KbDocumentStatus;
   className?: string;
 }) {
+  const meta = STATUS_META[status];
+  const Icon = meta.icon;
+
   return (
-    <span className={cn(badge, STATUS_STYLES[status], className)}>{status}</span>
+    <Badge variant={meta.variant} className={className}>
+      <Icon data-icon="inline-start" />
+      {meta.label}
+    </Badge>
   );
 }

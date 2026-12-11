@@ -1,11 +1,31 @@
 "use client";
 
+import { InboxIcon, RefreshCwIcon } from "lucide-react";
+
 import type { Ticket, TicketStatus } from "@/lib/api";
-import { buttonSubtle, card, label, select } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { SelectField } from "@/components/form-fields";
+import { TicketListSkeleton } from "@/components/skeletons";
+import { TicketStatusBadge } from "@/components/ticket-status-badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
-
-import { TicketStatusBadge } from "@/components/ticket-status-badge";
 
 export type ListState = "loading" | "ready" | "error";
 
@@ -19,7 +39,10 @@ const STATUS_OPTIONS: Array<{ value: TicketStatus | "all"; label: string }> = [
   { value: "closed", label: "Closed" },
 ];
 
-const LIMIT_OPTIONS = [10, 25, 50, 100];
+const LIMIT_OPTIONS = [10, 25, 50, 100].map((value) => ({
+  value: String(value),
+  label: `${value} tickets`,
+}));
 
 export function TicketList({
   tickets,
@@ -45,131 +68,124 @@ export function TicketList({
   onRefresh: () => void;
 }) {
   return (
-    <section aria-labelledby="ticket-list-heading" className={`${card} p-4`}>
-      <div className="mb-4 flex items-center justify-between gap-2">
-        <h2
-          id="ticket-list-heading"
-          className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-        >
-          Tickets
-        </h2>
-        <button
-          type="button"
-          className={buttonSubtle}
-          onClick={onRefresh}
-          aria-label="Refresh ticket list"
-        >
-          Refresh
-        </button>
-      </div>
+    <Card>
+      <CardHeader>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <CardTitle>Tickets</CardTitle>
+            <CardDescription>
+              {state === "ready"
+                ? `${tickets.length} shown${statusFilter === "all" ? "" : ` · ${statusFilter}`}`
+                : "Filter and open a ticket to read it."}
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onRefresh}
+            disabled={state === "loading"}
+            aria-label="Refresh ticket list"
+          >
+            {state === "loading" ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RefreshCwIcon data-icon="inline-start" />
+            )}
+            Refresh
+          </Button>
+        </div>
+      </CardHeader>
 
-      <div className="mb-4 grid grid-cols-2 gap-3">
-        <div>
-          <label className={label} htmlFor="status-filter">
-            Status
-          </label>
-          <select
+      <CardContent className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <SelectField
             id="status-filter"
-            className={select}
+            label="Status"
+            options={STATUS_OPTIONS}
             value={statusFilter}
-            onChange={(event) =>
-              onStatusFilterChange(event.target.value as TicketStatus | "all")
+            onValueChange={(value) =>
+              onStatusFilterChange(value as TicketStatus | "all")
             }
-          >
-            {STATUS_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className={label} htmlFor="ticket-limit">
-            Show
-          </label>
-          <select
+            disabled={state === "loading"}
+          />
+          <SelectField
             id="ticket-limit"
-            className={select}
-            value={limit}
-            onChange={(event) => onLimitChange(Number(event.target.value))}
-          >
-            {LIMIT_OPTIONS.map((value) => (
-              <option key={value} value={value}>
-                {value} tickets
-              </option>
-            ))}
-          </select>
+            label="Show"
+            options={LIMIT_OPTIONS}
+            value={String(limit)}
+            onValueChange={(value) => onLimitChange(Number(value))}
+            disabled={state === "loading"}
+          />
         </div>
-      </div>
 
-      <div aria-live="polite" aria-busy={state === "loading"}>
-        {state === "loading" && (
-          <p className="text-sm text-ink-soft">Loading tickets…</p>
-        )}
+        <div aria-live="polite" aria-busy={state === "loading"}>
+          {state === "loading" && <TicketListSkeleton />}
 
-        {state === "error" && (
-          <p role="alert" className="text-sm text-red-400">
-            {error}
-          </p>
-        )}
+          {state === "error" && (
+            <ErrorAlert
+              description={error ?? "Could not load tickets."}
+              onRetry={onRefresh}
+            />
+          )}
 
-        {state === "ready" && tickets.length === 0 && (
-          <p className="text-sm text-ink-soft">
-            {statusFilter === "all"
-              ? "No tickets yet. Create one above."
-              : `No ${statusFilter} tickets. Try another status filter.`}
-          </p>
-        )}
+          {state === "ready" && tickets.length === 0 && (
+            <Empty className="p-6 md:p-8">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <InboxIcon />
+                </EmptyMedia>
+                <EmptyTitle>No tickets here</EmptyTitle>
+                <EmptyDescription>
+                  {statusFilter === "all"
+                    ? "Create one above and it will appear in this list."
+                    : `No ${statusFilter} tickets. Try another status filter.`}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
 
-        {state === "ready" && tickets.length > 0 && (
-          <ul className="divide-y divide-line">
-            {tickets.map((ticket) => {
-              const selected = ticket.id === selectedId;
-              return (
-                <li key={ticket.id}>
-                  <button
-                    type="button"
-                    onClick={() => onSelect(ticket.id)}
-                    aria-current={selected ? "true" : undefined}
-                    className={cn(
-                      "flex w-full flex-col gap-1 rounded-lg px-2 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
-                      selected
-                        ? "bg-surface text-ink"
-                        : "text-ink-soft hover:bg-surface/60 hover:text-ink",
-                    )}
-                  >
-                    <span className="flex items-start justify-between gap-2">
-                      <span className="line-clamp-2 text-sm font-medium">
-                        {ticket.subject}
-                      </span>
-                      <TicketStatusBadge status={ticket.status} />
-                    </span>
-                    <span className="flex flex-wrap items-center gap-x-2 text-xs text-ink-soft">
-                      <span>{formatDate(ticket.created_at)}</span>
-                      {ticket.team && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{ticket.team}</span>
-                        </>
+          {state === "ready" && tickets.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {tickets.map((ticket) => {
+                const selected = ticket.id === selectedId;
+                return (
+                  <li key={ticket.id}>
+                    <Button
+                      type="button"
+                      variant={selected ? "secondary" : "ghost"}
+                      onClick={() => onSelect(ticket.id)}
+                      aria-current={selected ? "true" : undefined}
+                      className={cn(
+                        "h-auto w-full flex-col items-stretch gap-1.5 px-3 py-3 text-left whitespace-normal",
+                        !selected && "hover:bg-accent",
                       )}
-                      <span aria-hidden="true">·</span>
-                      <span>{ticket.channel}</span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-
-      {state === "ready" && tickets.length > 0 && (
-        <p className="mt-3 text-xs text-ink-soft">
-          {tickets.length} shown
-          {statusFilter === "all" ? "" : ` · ${statusFilter}`}
-        </p>
-      )}
-    </section>
+                    >
+                      <span className="flex w-full items-start justify-between gap-2">
+                        <span className="line-clamp-2 min-w-0 text-sm font-medium text-foreground">
+                          {ticket.subject}
+                        </span>
+                        <TicketStatusBadge status={ticket.status} />
+                      </span>
+                      <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                        <span className="tabular-nums">{formatDate(ticket.created_at)}</span>
+                        {ticket.team && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{ticket.team}</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="capitalize">{ticket.channel}</span>
+                      </span>
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

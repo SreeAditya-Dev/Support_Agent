@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { RefreshCwIcon, RouteIcon } from "lucide-react";
 
 import {
   ApiError,
@@ -11,7 +12,35 @@ import {
 } from "@/lib/api";
 import { CostAnalyticsPanel } from "@/components/cost-analytics";
 import { useAuth } from "@/lib/auth-context";
-import { buttonSubtle, card, label, select } from "@/lib/classes";
+
+import { ErrorAlert } from "@/components/error-alert";
+import { SelectField } from "@/components/form-fields";
+import { StatsSkeleton, TableSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -31,27 +60,25 @@ const WINDOW_MS: Record<Exclude<WindowPreset, "all">, number> = {
   "30d": 30 * 24 * 60 * 60 * 1000,
 };
 
+/** Chart tokens rather than raw palette classes so both themes stay in sync. */
 const BAND_META: Record<
   RoutingBand,
-  { label: string; hint: string; bar: string; text: string }
+  { label: string; hint: string; bar: string }
 > = {
   auto: {
     label: "Auto-routed",
     hint: "confidence ≥ 0.70 and a clear margin",
-    bar: "bg-emerald-400",
-    text: "text-emerald-400",
+    bar: "bg-chart-1",
   },
   review: {
     label: "Needs review",
     hint: "confidence between 0.50 and 0.70",
-    bar: "bg-amber-400",
-    text: "text-amber-400",
+    bar: "bg-chart-3",
   },
   human: {
     label: "Human triage",
     hint: "low confidence, narrow margin, or out of scope",
-    bar: "bg-red-400",
-    text: "text-red-400",
+    bar: "bg-destructive",
   },
 };
 
@@ -83,14 +110,14 @@ function Stat({
   hint?: string;
 }) {
   return (
-    <div className={`${card} p-4`}>
-      <p className="text-xs font-medium tracking-wide text-ink-soft uppercase">
+    <div className="flex flex-col gap-1 rounded-xl border bg-muted/30 p-4">
+      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {statLabel}
       </p>
-      <p className="mt-2 text-2xl font-semibold tracking-tight text-ink tabular-nums">
+      <p className="text-2xl font-semibold tracking-tight tabular-nums">
         {value}
       </p>
-      {hint && <p className="mt-1 text-xs text-ink-soft">{hint}</p>}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
 }
@@ -153,85 +180,86 @@ export function RoutingAnalyticsPanel() {
     };
   }, [from, reloadToken, handleSessionLost]);
 
+  const reload = useCallback(() => {
+    setReloadToken((token) => token + 1);
+  }, []);
+
   const total = data?.total ?? 0;
   const bands = data?.bands;
   const byTeam = data?.by_team ?? [];
   const teamTotal = byTeam.reduce((sum, row) => sum + row.count, 0);
 
   return (
-    <section aria-labelledby="routing-analytics-heading">
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2
-            id="routing-analytics-heading"
-            className="text-sm font-semibold tracking-wide text-ink-soft uppercase"
-          >
-            Routing health
-          </h2>
-          <p className="mt-1 text-xs text-ink-soft">
-            Threshold bands from PLAN §5.3. Cost is the Decision call only.
-          </p>
-        </div>
-
-        <div className="flex items-end gap-2">
-          <div>
-            <label className={label} htmlFor="routing-window">
-              Window
-            </label>
-            <select
-              id="routing-window"
-              className={select}
-              value={preset}
-              onChange={(event) => setPreset(event.target.value as WindowPreset)}
-            >
-              {WINDOW_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="button"
-            className={buttonSubtle}
-            onClick={() => setReloadToken((token) => token + 1)}
-            aria-label="Refresh routing analytics"
-          >
-            Refresh
-          </button>
-        </div>
-      </div>
-
-      <div aria-live="polite" aria-busy={state === "loading"}>
-        {state === "loading" && (
-          <p className="text-sm text-ink-soft">Loading routing analytics…</p>
-        )}
-
-        {state === "error" && (
-          <div role="alert" className="text-sm text-red-400">
-            <p>{error}</p>
-            <button
-              type="button"
-              className={`${buttonSubtle} mt-2`}
-              onClick={() => setReloadToken((token) => token + 1)}
-            >
-              Try again
-            </button>
-          </div>
-        )}
-      </div>
-
-      {state === "ready" && data && (
-        <>
-          {total === 0 ? (
-            <div className={`${card} p-6 text-sm text-ink-soft`}>
-              <p>
-                No routing decisions in this window. Route a ticket from the
-                inbox and it will show up here.
-              </p>
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardHeader>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex min-w-0 flex-col gap-1">
+              <CardTitle>Routing health</CardTitle>
+              <CardDescription>
+                Threshold bands from PLAN §5.3. Cost is the Decision call only.
+              </CardDescription>
             </div>
-          ) : (
-            <>
+            <div className="flex items-end gap-2">
+              <SelectField
+                id="routing-window"
+                label="Window"
+                options={WINDOW_OPTIONS}
+                value={preset}
+                onValueChange={(value) => setPreset(value as WindowPreset)}
+                className="w-full sm:w-44"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={reload}
+                disabled={state === "loading"}
+                aria-label="Refresh routing analytics"
+              >
+                {state === "loading" ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <RefreshCwIcon data-icon="inline-start" />
+                )}
+                Refresh
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent aria-live="polite" aria-busy={state === "loading"}>
+          {state === "loading" && (
+            <div className="flex flex-col gap-4">
+              <StatsSkeleton />
+              <TableSkeleton rows={3} />
+            </div>
+          )}
+
+          {state === "error" && (
+            <ErrorAlert
+              description={error ?? "Could not load routing analytics."}
+              onRetry={reload}
+            />
+          )}
+
+          {state === "ready" && data && total === 0 && (
+            <Empty className="p-6 md:p-8">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <RouteIcon />
+                </EmptyMedia>
+                <EmptyTitle>No routing decisions</EmptyTitle>
+                <EmptyDescription>
+                  Nothing was routed in this window. Route a ticket from the
+                  inbox and it will show up here.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+
+          {state === "ready" && data && total > 0 && (
+            <div className="flex flex-col gap-4">
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <Stat
                   label="Decisions"
@@ -259,38 +287,42 @@ export function RoutingAnalyticsPanel() {
                 />
               </div>
 
-              <div className="mt-4 grid gap-4 lg:grid-cols-2 lg:items-start">
-                <div className={`${card} p-4`}>
-                  <h3 className="mb-3 text-xs font-semibold tracking-wide text-ink-soft uppercase">
+              <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+                <div className="flex flex-col gap-4 rounded-xl border p-4">
+                  <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                     Threshold bands
                   </h3>
-                  <ul className="space-y-3">
+                  <ul className="flex flex-col gap-4">
                     {BAND_ORDER.map((band) => {
                       const count = bands?.[band] ?? 0;
                       const share = total === 0 ? 0 : count / total;
                       const meta = BAND_META[band];
                       return (
-                        <li key={band}>
-                          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-                            <p className="text-sm text-ink">
-                              <span className={`font-medium ${meta.text}`}>
-                                {meta.label}
-                              </span>
-                              <span className="ml-2 text-xs text-ink-soft">
+                        <li key={band} className="flex flex-col gap-1.5">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                            <p className="flex min-w-0 items-center gap-2 text-sm">
+                              <span
+                                aria-hidden="true"
+                                className={`size-2 shrink-0 rounded-full ${meta.bar}`}
+                              />
+                              <span className="font-medium">{meta.label}</span>
+                              <span className="text-xs text-muted-foreground">
                                 {meta.hint}
                               </span>
                             </p>
-                            <p className="text-sm text-ink-soft tabular-nums">
+                            <p className="text-sm text-muted-foreground tabular-nums">
                               {count.toLocaleString("en")} · {percent(share)}
                             </p>
                           </div>
                           <div
-                            className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface"
+                            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
                             role="presentation"
                           >
                             <div
                               className={`h-full rounded-full ${meta.bar}`}
-                              style={{ width: `${Math.max(share * 100, count > 0 ? 1 : 0)}%` }}
+                              style={{
+                                width: `${Math.max(share * 100, count > 0 ? 1 : 0)}%`,
+                              }}
                             />
                           </div>
                         </li>
@@ -299,73 +331,68 @@ export function RoutingAnalyticsPanel() {
                   </ul>
                 </div>
 
-                <div className={`${card} overflow-hidden`}>
-                  <h3 className="px-4 pt-4 pb-3 text-xs font-semibold tracking-wide text-ink-soft uppercase">
+                <div className="rounded-xl border">
+                  <h3 className="px-4 pt-4 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                     By predicted team
                   </h3>
-                  <table className="w-full text-sm">
-                    <caption className="sr-only">
-                      Routing decisions grouped by the team the classifier
-                      predicted, with counts, average confidence and share of the
-                      window.
-                    </caption>
-                    <thead>
-                      <tr className="border-y border-line text-xs text-ink-soft">
-                        <th scope="col" className="px-4 py-2 text-left font-medium">
-                          Team
-                        </th>
-                        <th scope="col" className="px-4 py-2 text-right font-medium">
-                          Tickets
-                        </th>
-                        <th scope="col" className="px-4 py-2 text-right font-medium">
-                          Avg conf.
-                        </th>
-                        <th scope="col" className="px-4 py-2 text-right font-medium">
-                          Share
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {byTeam.map((row) => (
-                        <tr key={row.team}>
-                          <th
-                            scope="row"
-                            className="px-4 py-2 text-left font-medium text-ink"
-                          >
-                            {row.team}
-                          </th>
-                          <td className="px-4 py-2 text-right text-ink-soft tabular-nums">
-                            {row.count.toLocaleString("en")}
-                          </td>
-                          <td className="px-4 py-2 text-right text-ink-soft tabular-nums">
-                            {confidence(row.avg_confidence)}
-                          </td>
-                          <td className="px-4 py-2 text-right text-ink-soft tabular-nums">
-                            {percent(teamTotal === 0 ? null : row.count / teamTotal)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  {byTeam.length === 0 ? (
+                    <p className="px-4 pt-2 pb-4 text-sm text-muted-foreground">
+                      No team was predicted in this window.
+                    </p>
+                  ) : (
+                    <Table className="mt-2">
+                      <TableCaption className="sr-only">
+                        Routing decisions grouped by the team the classifier
+                        predicted, with counts, average confidence and share of
+                        the window.
+                      </TableCaption>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="pl-4">Team</TableHead>
+                          <TableHead className="text-right">Tickets</TableHead>
+                          <TableHead className="text-right">
+                            Avg conf.
+                          </TableHead>
+                          <TableHead className="pr-4 text-right">Share</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {byTeam.map((row) => (
+                          <TableRow key={row.team}>
+                            <TableHead scope="row" className="pl-4 font-medium">
+                              {row.team}
+                            </TableHead>
+                            <TableCell className="text-right tabular-nums">
+                              {row.count.toLocaleString("en")}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-muted-foreground">
+                              {confidence(row.avg_confidence)}
+                            </TableCell>
+                            <TableCell className="pr-4 text-right tabular-nums text-muted-foreground">
+                              {percent(teamTotal === 0 ? null : row.count / teamTotal)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
                 </div>
               </div>
-            </>
+
+              <p className="text-xs text-muted-foreground">
+                {data.window.from
+                  ? `Since ${new Date(data.window.from).toLocaleString("en")}`
+                  : "All time"}
+                {data.window.to
+                  ? ` · until ${new Date(data.window.to).toLocaleString("en")}`
+                  : ""}
+              </p>
+            </div>
           )}
+        </CardContent>
+      </Card>
 
-          <p className="mt-4 text-xs text-ink-soft">
-            {data.window.from
-              ? `Since ${new Date(data.window.from).toLocaleString("en")}`
-              : "All time"}
-            {data.window.to
-              ? ` · until ${new Date(data.window.to).toLocaleString("en")}`
-              : ""}
-          </p>
-        </>
-      )}
-
-      <div className="mt-8">
-        <CostAnalyticsPanel windowFrom={from} />
-      </div>
-    </section>
+      <CostAnalyticsPanel windowFrom={from} />
+    </div>
   );
 }
