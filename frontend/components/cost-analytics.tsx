@@ -12,6 +12,7 @@ import {
 
 import { ErrorAlert } from "@/components/error-alert";
 import { TableSkeleton } from "@/components/skeletons";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -37,6 +38,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -53,22 +55,39 @@ function tokens(value: number): string {
   return String(value);
 }
 
-const PURPOSE_COPY: Record<string, string> = {
-  routing: "Routing decisions",
-  embedding: "Embeddings",
-  generation: "Answer drafts",
-  groundedness: "Groundedness checks",
-  dedupe: "Duplicate checks",
+const PURPOSE_META: Record<string, { label: string; badge: string }> = {
+  routing: {
+    label: "Routing",
+    badge: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+  },
+  embedding: {
+    label: "Embedding",
+    badge:
+      "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  },
+  generation: {
+    label: "Generation",
+    badge: "border-primary/30 bg-primary/10 text-primary",
+  },
+  groundedness: {
+    label: "Groundedness",
+    badge:
+      "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  },
+  dedupe: {
+    label: "Dedupe",
+    badge: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  },
 };
 
 function Breakdown({
   title,
   rows,
-  labelFor,
+  variant,
 }: {
   title: string;
   rows: CostBreakdownRow[];
-  labelFor?: (key: string) => string;
+  variant: "purpose" | "model";
 }) {
   if (rows.length === 0) {
     return (
@@ -97,7 +116,7 @@ function Breakdown({
         <TableHeader>
           <TableRow>
             <TableHead className="pl-4">
-              {title === "By purpose" ? "Purpose" : "Model"}
+              {variant === "purpose" ? "Purpose" : "Model"}
             </TableHead>
             <TableHead className="text-right">Calls</TableHead>
             <TableHead className="text-right">Tokens</TableHead>
@@ -108,14 +127,23 @@ function Breakdown({
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.label}>
-              <TableCell
-                className={
-                  labelFor
-                    ? "max-w-40 truncate pl-4"
-                    : "max-w-40 truncate pl-4 font-mono text-xs"
-                }
-              >
-                {labelFor ? labelFor(row.label) : row.label}
+              <TableCell className="max-w-48 pl-4">
+                {variant === "purpose" ? (
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "font-normal",
+                      PURPOSE_META[row.label]?.badge ??
+                        "border-border bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {PURPOSE_META[row.label]?.label ?? row.label}
+                  </Badge>
+                ) : (
+                  <span className="block truncate font-mono text-xs">
+                    {row.label}
+                  </span>
+                )}
               </TableCell>
               <TableCell className="text-right tabular-nums text-muted-foreground">
                 {row.calls}
@@ -268,12 +296,8 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <Breakdown
-                title="By purpose"
-                rows={data.by_purpose}
-                labelFor={(key) => PURPOSE_COPY[key] ?? key}
-              />
-              <Breakdown title="By model" rows={data.by_model} />
+              <Breakdown title="By purpose" rows={data.by_purpose} variant="purpose" />
+              <Breakdown title="By model" rows={data.by_model} variant="model" />
             </div>
           </div>
         )}

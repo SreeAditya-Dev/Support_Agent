@@ -309,7 +309,7 @@ export function TicketDetailPanel({
                 </Badge>
               )}
             </CardDescription>
-            <CardAction className="flex flex-col items-end gap-2">
+            <CardAction className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
               <TicketStatusBadge status={ticket.status} />
               {showResolutionAction && ticket.status === "escalated" && (
                 <Button
