@@ -63,5 +63,5 @@ class NvidiaEmbeddingProvider:
             vectors=vectors,
             model=settings.nvidia_embed_model,
             input_tokens=int(usage.get("prompt_tokens", 0)),
-            cost_usd=0.0,  # dev tier / self-hosted; ledger records tokens anyway
+            cost_usd=0.0,  # dev tier: tokens are recorded, spend stays zero
         )

@@ -25,6 +25,7 @@ from app.providers.base import (
     DecisionQuestion,
     DecisionResult,
 )
+from app.services.pricing import estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -94,10 +95,11 @@ class GeminiDecisionProvider:
             )
 
         usage = data.get("usage_metadata", {})
+        input_tokens = int(usage.get("prompt_token_count", 0))
         return DecisionResult(
             answers=answers,
             model=self._settings.gemini_decision_model,
             latency_ms=latency_ms,
-            input_tokens=int(usage.get("prompt_token_count", 0)),
-            cost_usd=0.0,  # computed by the cost ledger from token counts
+            input_tokens=input_tokens,
+            cost_usd=estimate_cost(self._settings.gemini_decision_model, input_tokens, 0),
         )

@@ -14,6 +14,7 @@ import httpx
 
 from app.core.config import Settings
 from app.providers.base import GenerationResult
+from app.services.pricing import estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,6 @@ class AnthropicGenerationProvider:
         body = {
             "model": settings.anthropic_model,
             "max_tokens": settings.anthropic_max_output_tokens,
-            "temperature": 0.2,
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": user_content}],
         }
@@ -85,6 +85,8 @@ class AnthropicGenerationProvider:
             if block.get("type") == "text"
         )
         usage = data.get("usage", {})
+        input_tokens = int(usage.get("input_tokens", 0))
+        output_tokens = int(usage.get("output_tokens", 0))
 
         try:
             parsed = json.loads(raw_text)
@@ -98,9 +100,9 @@ class AnthropicGenerationProvider:
             confidence=float(parsed.get("confidence") or 0.0),
             needs_human=bool(parsed.get("needs_human", True)),
             model=settings.anthropic_model,
-            input_tokens=int(usage.get("input_tokens", 0)),
-            output_tokens=int(usage.get("output_tokens", 0)),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             latency_ms=latency_ms,
-            cost_usd=0.0,  # computed by the cost ledger from token counts
+            cost_usd=estimate_cost(settings.anthropic_model, input_tokens, output_tokens),
             raw=raw_text,
         )
