@@ -854,6 +854,39 @@ export function getCostAnalytics(params: RoutingAnalyticsParams = {}) {
   return request<CostAnalytics>(`/api/v1/analytics/costs${query}`);
 }
 
+export type FeedbackBreakdownRow = { label: string; count: number };
+
+export type FeedbackWeekRow = {
+  week: string;
+  accept: number;
+  edit: number;
+  reject: number;
+};
+
+export type FeedbackAnalytics = {
+  total: number;
+  accept: number;
+  edit: number;
+  reject: number;
+  /** Null when total == 0. */
+  accept_rate: number | null;
+  /** Null when total == 0. */
+  edit_rate: number | null;
+  /** Null when total == 0. */
+  reject_rate: number | null;
+  /** Rejects only, count desc. */
+  by_reason_code: FeedbackBreakdownRow[];
+  /** Week = ISO Monday date, ascending. */
+  weekly: FeedbackWeekRow[];
+  window: { from: string | null; to: string | null };
+};
+
+/** Owner/agent only on the API (requester -> 403). */
+export function getFeedbackAnalytics(params: RoutingAnalyticsParams = {}) {
+  const query = buildQuery({ from: params.from, to: params.to });
+  return request<FeedbackAnalytics>(`/api/v1/analytics/feedback${query}`);
+}
+
 export type AnalyticsSummary = {
   total_tickets: number;
   ai_tickets: number;

@@ -552,3 +552,35 @@ class CostAnalyticsResponse(BaseModel):
     by_model: list[CostBreakdownItem]
     window: dict[str, str | None]
 
+
+class FeedbackBreakdownItem(BaseModel):
+    """One row in the by-reason-code breakdown (rejects only)."""
+
+    label: str
+    count: int
+
+
+class FeedbackWeekItem(BaseModel):
+    """Feedback counts for one ISO week bucket (week = Monday, ISO date)."""
+
+    week: str
+    accept: int = 0
+    edit: int = 0
+    reject: int = 0
+
+
+class FeedbackAnalyticsResponse(BaseModel):
+    """Response for GET /analytics/feedback."""
+
+    total: int
+    accept: int
+    edit: int
+    reject: int
+    # None (not 0) when the window has no feedback rows, mirroring summary.
+    accept_rate: float | None = None
+    edit_rate: float | None = None
+    reject_rate: float | None = None
+    by_reason_code: list[FeedbackBreakdownItem]
+    weekly: list[FeedbackWeekItem]
+    window: dict[str, str | None]
+

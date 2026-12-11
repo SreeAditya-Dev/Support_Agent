@@ -12,14 +12,20 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.core.config import get_settings
 from app.core.db import build_engine, normalize_url, reset_scope
+from app.domain.models import Feedback, Ticket
 from app.main import app
 
 pytestmark = pytest.mark.skipif(
@@ -31,8 +37,21 @@ PASSWORD = "correct-horse-battery-staple"
 ClientFactory = Callable[[], Awaitable[AsyncClient]]
 
 
+@dataclass(slots=True)
+class AnalyticsEnv:
+    """The rolled-back session plus a client factory bound to it.
+
+    Mirrors `KbEnv` in test_kb_db.py: the feedback tests seed `feedback`
+    rows directly through `session` (no suggestion/generation endpoints, so
+    no provider network calls), while every other test just uses `api`.
+    """
+
+    make: ClientFactory
+    session: AsyncSession
+
+
 @pytest.fixture
-async def api() -> AsyncIterator[ClientFactory]:
+async def analytics_env() -> AsyncIterator[AnalyticsEnv]:
     settings = get_settings()
     raw_url = settings.test_database_url or settings.database_url
     engine = build_engine(normalize_url(raw_url))
@@ -51,8 +70,6 @@ async def api() -> AsyncIterator[ClientFactory]:
     app.dependency_overrides[get_db] = _override
     transport = ASGITransport(app=app)
 
-    from contextlib import AsyncExitStack
-
     async with AsyncExitStack() as stack:
 
         async def make() -> AsyncClient:
@@ -61,13 +78,18 @@ async def api() -> AsyncIterator[ClientFactory]:
             )
 
         try:
-            yield make
+            yield AnalyticsEnv(make=make, session=session)
         finally:
             app.dependency_overrides.clear()
             await session.close()
             await transaction.rollback()
             await connection.close()
             await engine.dispose()
+
+
+@pytest.fixture
+async def api(analytics_env: AnalyticsEnv) -> ClientFactory:
+    return analytics_env.make
 
 
 # --------------------------------------------------------------------------- #
@@ -357,3 +379,183 @@ async def test_needs_review_requires_no_routing_decisions_for_new_ticket(
 
     nf = await agent.get("/api/v1/tickets", params={"needs_review": "false"})
     assert ticket["id"] not in {t["id"] for t in nf.json()}
+
+
+# --------------------------------------------------------------------------- #
+# GET /analytics/feedback (PLAN §6.7 weekly report data)
+#
+# Rows are seeded directly into `feedback` (explicit `created_at` for week
+# bucketing) instead of via the suggestion endpoints: the local `.env`
+# providers are `live`, and these tests must not make network calls.
+# --------------------------------------------------------------------------- #
+async def _ticket_org_id(session: AsyncSession, ticket_id: str) -> UUID:
+    """Look up a ticket's org straight from the DB (owner role, post-reset)."""
+    await reset_scope(session)
+    result = await session.execute(select(Ticket.org_id).where(Ticket.id == UUID(ticket_id)))
+    return result.scalar_one()
+
+
+async def _seed_feedback(
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    ticket_id: str,
+    action: str,
+    reason_code: str | None,
+    created_at: datetime,
+) -> None:
+    """Insert one feedback row directly.
+
+    `reset_scope` first: the previous HTTP request left the shared session
+    scoped to the app role + its org, which would RLS-reject cross-org
+    inserts. The owner role bypasses RLS; the next request re-scopes anyway.
+    """
+    await reset_scope(session)
+    session.add(
+        Feedback(
+            org_id=org_id,
+            ticket_id=UUID(ticket_id),
+            action=action,
+            reason_code=reason_code,
+            created_at=created_at,
+        )
+    )
+    await session.flush()
+
+
+async def test_analytics_feedback_owner_totals_rates_and_weekly(
+    api: ClientFactory, analytics_env: AnalyticsEnv
+) -> None:
+    """Owner sees correct totals, rates, reason codes, and weekly buckets."""
+    owner = await register(api, org_name="Feedback Org", email="owner@fbana.test")
+    ticket = await create_ticket(owner, subject="Feedback seed ticket")
+    org_id = await _ticket_org_id(analytics_env.session, str(ticket["id"]))
+
+    # Week of Mon 2026-12-07: accept 2, edit 1, reject 3 (inaccurate x2).
+    # Week of Mon 2026-12-14: accept 1, reject 3 (inaccurate + unsupported
+    # + one null reason_code, which coalesces to "other").
+    seed_rows: list[tuple[str, str | None, datetime]] = [
+        ("accept", None, datetime(2026, 12, 7, 12, tzinfo=UTC)),
+        ("accept", None, datetime(2026, 12, 8, 12, tzinfo=UTC)),
+        ("edit", None, datetime(2026, 12, 9, 12, tzinfo=UTC)),
+        ("reject", "inaccurate", datetime(2026, 12, 7, 12, tzinfo=UTC)),
+        ("reject", "inaccurate", datetime(2026, 12, 10, 12, tzinfo=UTC)),
+        ("reject", "unsupported", datetime(2026, 12, 11, 12, tzinfo=UTC)),
+        ("accept", None, datetime(2026, 12, 14, 12, tzinfo=UTC)),
+        ("reject", "inaccurate", datetime(2026, 12, 14, 12, tzinfo=UTC)),
+        ("reject", "unsupported", datetime(2026, 12, 16, 12, tzinfo=UTC)),
+        ("reject", None, datetime(2026, 12, 17, 12, tzinfo=UTC)),
+    ]
+    for action, reason_code, created_at in seed_rows:
+        await _seed_feedback(
+            analytics_env.session,
+            org_id=org_id,
+            ticket_id=str(ticket["id"]),
+            action=action,
+            reason_code=reason_code,
+            created_at=created_at,
+        )
+
+    r = await owner.get("/api/v1/analytics/feedback")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total"] == 10
+    assert data["accept"] == 3
+    assert data["edit"] == 1
+    assert data["reject"] == 6
+    assert data["accept_rate"] == 0.3
+    assert data["edit_rate"] == 0.1
+    assert data["reject_rate"] == 0.6
+    # Ordered by count desc: inaccurate 3, unsupported 2, other (null) 1.
+    assert data["by_reason_code"] == [
+        {"label": "inaccurate", "count": 3},
+        {"label": "unsupported", "count": 2},
+        {"label": "other", "count": 1},
+    ]
+    assert data["weekly"] == [
+        {"week": "2026-12-07", "accept": 2, "edit": 1, "reject": 3},
+        {"week": "2026-12-14", "accept": 1, "edit": 0, "reject": 3},
+    ]
+    assert data["window"] == {"from": None, "to": None}
+
+    # Window filter: only the second week falls inside.
+    filtered = await owner.get(
+        "/api/v1/analytics/feedback", params={"from": "2026-12-14T00:00:00"}
+    )
+    assert filtered.status_code == 200, filtered.text
+    fdata = filtered.json()
+    assert fdata["total"] == 4
+    assert fdata["weekly"] == [{"week": "2026-12-14", "accept": 1, "edit": 0, "reject": 3}]
+
+
+async def test_analytics_feedback_requester_403(api: ClientFactory) -> None:
+    owner = await register(api, org_name="Feedback Req", email="owner@fbreqana.test")
+    await add_user(owner, email="user@fbreqana.test", role="requester")
+    requester = await login(api, email="user@fbreqana.test")
+    r = await requester.get("/api/v1/analytics/feedback")
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == "Feedback analytics are only available to agents and owners"
+
+
+async def test_analytics_feedback_cross_org_isolation(
+    api: ClientFactory, analytics_env: AnalyticsEnv
+) -> None:
+    """Each org's owner sees only their own feedback rows."""
+    owner_a = await register(api, org_name="Feedback Org A", email="owner@fba.test")
+    ticket_a = await create_ticket(owner_a, subject="Org A feedback ticket")
+    org_a = await _ticket_org_id(analytics_env.session, str(ticket_a["id"]))
+
+    owner_b = await register(api, org_name="Feedback Org B", email="owner@fbb.test")
+    ticket_b = await create_ticket(owner_b, subject="Org B feedback ticket")
+    org_b = await _ticket_org_id(analytics_env.session, str(ticket_b["id"]))
+
+    week1 = datetime(2026, 12, 7, 12, tzinfo=UTC)
+    week2 = datetime(2026, 12, 14, 12, tzinfo=UTC)
+    for _ in range(2):
+        await _seed_feedback(
+            analytics_env.session,
+            org_id=org_a,
+            ticket_id=str(ticket_a["id"]),
+            action="accept",
+            reason_code=None,
+            created_at=week1,
+        )
+    await _seed_feedback(
+        analytics_env.session,
+        org_id=org_b,
+        ticket_id=str(ticket_b["id"]),
+        action="reject",
+        reason_code="inaccurate",
+        created_at=week2,
+    )
+
+    data_a = (await owner_a.get("/api/v1/analytics/feedback")).json()
+    assert data_a["total"] == 2
+    assert data_a["accept"] == 2
+    assert data_a["reject"] == 0
+    assert data_a["by_reason_code"] == []
+    assert data_a["weekly"] == [{"week": "2026-12-07", "accept": 2, "edit": 0, "reject": 0}]
+
+    data_b = (await owner_b.get("/api/v1/analytics/feedback")).json()
+    assert data_b["total"] == 1
+    assert data_b["accept"] == 0
+    assert data_b["reject"] == 1
+    assert data_b["by_reason_code"] == [{"label": "inaccurate", "count": 1}]
+    assert data_b["weekly"] == [{"week": "2026-12-14", "accept": 0, "edit": 0, "reject": 1}]
+
+
+async def test_analytics_feedback_empty_org_null_rates(api: ClientFactory) -> None:
+    """No feedback rows: zeroed counts and null (not 0) rates."""
+    owner = await register(api, org_name="Feedback Empty", email="owner@fbempty.test")
+    r = await owner.get("/api/v1/analytics/feedback")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total"] == 0
+    assert data["accept"] == 0
+    assert data["edit"] == 0
+    assert data["reject"] == 0
+    assert data["accept_rate"] is None
+    assert data["edit_rate"] is None
+    assert data["reject_rate"] is None
+    assert data["by_reason_code"] == []
+    assert data["weekly"] == []

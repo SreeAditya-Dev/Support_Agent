@@ -11,6 +11,7 @@ import {
   type RoutingBand,
 } from "@/lib/api";
 import { CostAnalyticsPanel } from "@/components/cost-analytics";
+import { FeedbackAnalyticsPanel } from "@/components/feedback-analytics";
 import { useAuth } from "@/lib/auth-context";
 
 import { ErrorAlert } from "@/components/error-alert";
@@ -393,6 +394,7 @@ export function RoutingAnalyticsPanel() {
       </Card>
 
       <CostAnalyticsPanel windowFrom={from} />
+      <FeedbackAnalyticsPanel windowFrom={from} />
     </div>
   );
 }

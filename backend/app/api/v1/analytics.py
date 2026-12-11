@@ -3,6 +3,7 @@
 GET /analytics/routing -- owner/agent only, org-scoped, optional time window.
 GET /analytics/costs  -- owner/agent only, org-scoped, optional time window.
 GET /analytics/summary -- owner/agent only, outcome metrics per ticket.
+GET /analytics/feedback -- owner/agent only, org-scoped, optional time window.
 
 Everything is aggregated in SQL: the endpoints run on dashboard load, so
 hydrating one ORM row per decision/call would not scale.
@@ -24,6 +25,7 @@ from sqlalchemy import Select, func, or_, select
 from app.api.deps import CurrentUser, DbSession
 from app.domain.models import (
     Escalation,
+    Feedback,
     ModelCall,
     RoutingDecision,
     Suggestion,
@@ -34,6 +36,9 @@ from app.domain.schemas import (
     AnalyticsSummaryResponse,
     CostAnalyticsResponse,
     CostBreakdownItem,
+    FeedbackAnalyticsResponse,
+    FeedbackBreakdownItem,
+    FeedbackWeekItem,
     RoutingAnalyticsResponse,
     RoutingBandCounts,
     RoutingTeamStat,
@@ -375,6 +380,121 @@ async def cost_analytics(
         cost_per_ticket=round(cost_per_ticket, 8) if cost_per_ticket is not None else None,
         by_purpose=by_purpose,
         by_model=by_model,
+        window={
+            "from": from_.isoformat() if from_ is not None else None,
+            "to": to.isoformat() if to is not None else None,
+        },
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Feedback analytics (PLAN §6.7 weekly report data)
+# --------------------------------------------------------------------------- #
+
+@router.get("/analytics/feedback", response_model=FeedbackAnalyticsResponse)
+async def feedback_analytics(
+    user: CurrentUser,
+    db: DbSession,
+    from_: datetime | None = Query(default=None, alias="from"),  # noqa: B008
+    to: datetime | None = Query(default=None),  # noqa: B008
+) -> FeedbackAnalyticsResponse:
+    """Suggestion feedback analytics (PLAN §6.7 weekly report data).
+
+    Accept/edit/reject totals and rates, reject reason-code breakdown, and
+    per-week counts. Scoped to the caller's org; requesters receive 403.
+    Rates are null (not 0) when the window has no feedback rows.
+    """
+    if user.role == REQUESTER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Feedback analytics are only available to agents and owners",
+        )
+
+    def _scoped(stmt: Any) -> Any:
+        stmt = stmt.where(Feedback.org_id == user.org_id)
+        if from_ is not None:
+            stmt = stmt.where(Feedback.created_at >= from_)
+        if to is not None:
+            stmt = stmt.where(Feedback.created_at <= to)
+        return stmt
+
+    # Totals in one query: overall plus the three actions via FILTER.
+    totals = (
+        await db.execute(
+            _scoped(
+                select(
+                    func.count(Feedback.id),
+                    func.count(Feedback.id).filter(Feedback.action == "accept"),
+                    func.count(Feedback.id).filter(Feedback.action == "edit"),
+                    func.count(Feedback.id).filter(Feedback.action == "reject"),
+                ).select_from(Feedback)
+            )
+        )
+    ).one()
+
+    total = int(totals[0] or 0)
+    accept = int(totals[1] or 0)
+    edit = int(totals[2] or 0)
+    reject = int(totals[3] or 0)
+
+    # Reject reason-code breakdown (null reason codes count as "other").
+    reason_expr = func.coalesce(Feedback.reason_code, "other")
+    reason_rows = (
+        await db.execute(
+            _scoped(
+                select(
+                    reason_expr.label("reason_code"),
+                    func.count(Feedback.id),
+                ).select_from(Feedback)
+            )
+            .where(Feedback.action == "reject")
+            .group_by(reason_expr)
+            .order_by(func.count(Feedback.id).desc())
+        )
+    ).all()
+
+    by_reason_code = [
+        FeedbackBreakdownItem(label=str(row[0]), count=int(row[1] or 0))
+        for row in reason_rows
+    ]
+
+    # Per-week counts (week = Monday, per Postgres date_trunc).
+    week_expr = func.date_trunc("week", Feedback.created_at)
+    week_rows = (
+        await db.execute(
+            _scoped(
+                select(
+                    week_expr.label("week"),
+                    func.count(Feedback.id).filter(Feedback.action == "accept"),
+                    func.count(Feedback.id).filter(Feedback.action == "edit"),
+                    func.count(Feedback.id).filter(Feedback.action == "reject"),
+                ).select_from(Feedback)
+            )
+            .group_by(week_expr)
+            .order_by(week_expr.asc())
+        )
+    ).all()
+
+    weekly = [
+        FeedbackWeekItem(
+            week=row[0].date().isoformat(),
+            accept=int(row[1] or 0),
+            edit=int(row[2] or 0),
+            reject=int(row[3] or 0),
+        )
+        for row in week_rows
+    ]
+
+    return FeedbackAnalyticsResponse(
+        total=total,
+        accept=accept,
+        edit=edit,
+        reject=reject,
+        accept_rate=round(accept / total, 4) if total else None,
+        edit_rate=round(edit / total, 4) if total else None,
+        reject_rate=round(reject / total, 4) if total else None,
+        by_reason_code=by_reason_code,
+        weekly=weekly,
         window={
             "from": from_.isoformat() if from_ is not None else None,
             "to": to.isoformat() if to is not None else None,
