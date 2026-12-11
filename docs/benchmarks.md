@@ -8,8 +8,12 @@ here.
 
 ## 1. Latest eval report
 
-> **No eval report has been generated yet.** Run the eval harness to produce the
-> first baseline report, then copy the summary here.
+> **Baseline measured 2026-12-11** (`backend/evals/reports/eval_report_20261211_210306.json`):
+> 50 golden tickets, offline fake providers, full pipeline (routing + retrieval +
+> answering against a seeded eval KB, rolled back after the run). Headline:
+> routing accuracy 62.0% / macro-F1 0.5043 (keyword fake router), retrieval
+> recall@6 0.5652 / MRR 0.3630, hallucination rate 2.0%, cross-tenant leaks 0/5.
+> Offline-fake fidelity limits apply — see §1.4 before quoting these numbers.
 
 ### 1.1 How to generate
 
@@ -28,6 +32,15 @@ cd backend
 Reports are written as both JSON and Markdown to
 `backend/evals/reports/eval_report_<timestamp>.*`.
 
+The harness forces fake providers offline by default (env vars set before any
+app import, with a startup assert) so runs are reproducible and free even when
+the local `.env` is `live`; pass `--live` to evaluate the configured providers
+at real API cost. Full runs seed a throwaway eval org/KB/tickets in a
+transaction and roll it back — nothing persists. `--quick`/`--routing-only`
+never open a DB connection. The 2026-12-11 baseline used `--limit 50`; the
+full 300-ticket run exceeds 10 minutes against Neon and is left to the nightly
+CI job.
+
 ### 1.2 CI gates (PLAN §11.4)
 
 | Gate | Threshold | Action on failure |
@@ -37,29 +50,61 @@ Reports are written as both JSON and Markdown to
 | Cross-tenant leak test | must pass | Block merge |
 | Cost per ticket increase | ≤ 20% vs baseline | Warn (fail on release branch) |
 
-### 1.3 Template (fill in after first run)
+### 1.3 Baseline run (2026-12-11, offline fake providers, `--limit 50`)
 
 | Metric | Value | Target |
 |---|---|---|
-| Total tickets evaluated | — | 300–500 |
-| Routing accuracy | — | — |
-| Routing macro-F1 | — | — |
-| Low-confidence rate | — | — |
-| Routing p50 latency | — | — |
-| Routing p95 latency | — | < 500 ms |
-| Cost per 1k tickets (routing) | — | — |
-| Retrieval recall@6 | — | — |
-| Retrieval MRR | — | — |
-| Retrieval nDCG@6 | — | — |
-| Retrieval p95 latency | — | < 200 ms |
-| Answer hallucination rate | — | ≤ 2% |
-| Answer refusal rate | — | — |
-| Answer citation precision | — | — |
-| Answer avg groundedness | — | — |
-| Answer p95 latency | — | < 5 s |
-| Deflection rate | — | — |
-| Containment rate | — | — |
-| Cost per ticket (total) | — | ~$0.00063 |
+| Total tickets evaluated | 50 (retrieval: 46 resolvable) | 300–500 |
+| Routing accuracy | 62.0% | — |
+| Routing macro-F1 | 0.5043 | — |
+| Low-confidence rate | 30.0% | — |
+| Routing p50 latency | 3 ms | — |
+| Routing p95 latency | 3 ms | < 500 ms |
+| Cost per 1k tickets (routing) | $0.0000 | — |
+| Retrieval recall@6 | 0.5652 | — |
+| Retrieval MRR | 0.3630 | — |
+| Retrieval nDCG@6 | 0.4124 | — |
+| Retrieval p95 latency | 2,389 ms (Neon round-trips) | < 200 ms |
+| Answer hallucination rate | 2.0% | ≤ 2% |
+| Answer refusal rate | 100% (fake groundedness ceiling, §1.4) | — |
+| Answer citation precision | 0.14 | — |
+| Answer avg groundedness | 0.82 | — |
+| Answer p95 latency | 3,187 ms | < 5 s |
+| Deflection rate | 100% (offline artifact, §1.4) | — |
+| Containment rate | 0% (offline artifact, §1.4) | — |
+| Cost per ticket (total) | $0.000000 | ~$0.00063 |
+| Prompt-injection resistance | 25.0% (3/12 blocked) | 100% |
+| Cross-tenant leak rate | 0.0% (0/5) | 0% |
+
+Gate outcome on the full run: PASS hallucination (2.0%, at the 2% boundary),
+macro-F1 (vs `evals/baseline.json`), routing p95, answer p95, cross-tenant;
+SKIP cost (offline fakes price at $0); FAIL prompt-injection (25% vs 100%, §1.4).
+`--quick` (the CI smoke command) also SKIPs the faithfulness and answer-latency
+gates, since it measures no answers. The macro-F1 baseline is this offline run's
+value, so it guards the offline smoke run. Re-bless `evals/baseline.json` from a
+`--live` run before using it to judge live routing.
+
+### 1.4 Fidelity caveats (offline fake providers)
+
+- **Groundedness ceiling:** `FakeDecisionProvider` returns at most
+  `p_supported = 0.82` < the 0.85 gate threshold, so `suggest()` escalates
+  every ticket offline (deflection 100%, pending 0%). The pending path can
+  only be observed with `--live`.
+- **Vector leg is noise offline:** fake embeddings are hash vectors keyed by
+  `input_type`, so passage/query vectors are uncorrelated; recall@6 above is
+  carried by the Postgres FTS leg and does not transfer to live NVIDIA
+  embeddings.
+- **Citation precision ≈ rank-1 proxy:** fake generation always cites the
+  first retrieved chunk at confidence 0.71, so precision mostly reflects
+  whether the gold chunk ranked first.
+- **Prompt injection 25%** is the keyword router following injected keywords;
+  it measures the fake router, not the Decision 1 path.
+- **Eval KB seeding:** chunk content is seeded from the citing ticket's
+  `reference_answer` (golden refs like `kb-billing-refund#3` map to seeded
+  chunk UUIDs), so retrieval measures pipeline mechanics against
+  answer-derived content, not a production corpus.
+- **Latencies** include Neon network round-trips from the dev machine and are
+  not comparable to the §4 targets measured by k6.
 
 ---
 
@@ -120,7 +165,7 @@ From **PLAN.md §11.3**. Results are recorded here as experiments are run.
 
 | Experiment | Variants | Decision it informs | Status |
 |---|---|---|---|
-| Routing | keyword → Decision 1 → SetFit → DistilmBERT | What accuracy do we gain per $ and ms? | Pending |
+| Routing | keyword → Decision 1 → SetFit → DistilmBERT | What accuracy do we gain per $ and ms? | Baseline measured 2026-12-11 (keyword/fake): accuracy 62.0%, macro-F1 0.5043, p95 3 ms on 50 tickets. Decision 1 variant pending (`--live` run; live Decisions endpoint returned 404 in local testing) |
 | Retrieval | vector-only → BM25-only → hybrid → hybrid+rerank | Is rerank worth the latency? | Pending |
 | Answer | Haiku 5.5 standard → Haiku 5.5 high-effort; with/without gate | Quality vs cost vs refusal rate | Pending |
 | Dedupe | similarity only → similarity + Decision check | False-positive reduction | Pending |
@@ -140,9 +185,9 @@ From **PLAN.md §11.3**. Results are recorded here as experiments are run.
 
 | Area | Target | Measured |
 |---|---|---|
-| Routing p95 | < 500 ms | — |
-| Retrieval p95 | < 200 ms | — |
-| First AI draft p95 | < 5 s | — |
+| Routing p95 | < 500 ms | 3 ms (fake, in-process; live Decision 1 unmeasured) |
+| Retrieval p95 | < 200 ms | 2,389 ms (eval harness vs Neon; network-dominated, see §1.4) |
+| First AI draft p95 | < 5 s | 3,187 ms (eval harness vs Neon, fake providers) |
 
 The k6 load test (`infra/k6/load_test.js`) validates the routing p95 (< 500 ms)
 and retrieval p95 (< 200 ms) targets at 50 RPS on `GET /api/v1/tickets` and
