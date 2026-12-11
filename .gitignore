@@ -35,7 +35,7 @@ next-env.d.ts
 *.tsbuildinfo
 
 # --- data / artifacts ---
-evals/reports/
+backend/evals/reports/
 *.sqlite
 *.db
 .DS_Store
