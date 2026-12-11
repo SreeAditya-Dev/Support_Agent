@@ -58,25 +58,27 @@ function tokens(value: number): string {
 const PURPOSE_META: Record<string, { label: string; badge: string }> = {
   routing: {
     label: "Routing",
-    badge: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+    badge:
+      "border-blue-500/30 bg-blue-500/10 font-semibold text-blue-800 dark:text-blue-300",
   },
   embedding: {
     label: "Embedding",
     badge:
-      "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+      "border-violet-500/30 bg-violet-500/10 font-semibold text-violet-800 dark:text-violet-300",
   },
   generation: {
     label: "Generation",
-    badge: "border-primary/30 bg-primary/10 text-primary",
+    badge: "border-primary/30 bg-primary/10 font-semibold text-[#cb3706] dark:text-primary",
   },
   groundedness: {
     label: "Groundedness",
     badge:
-      "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+      "border-emerald-500/30 bg-emerald-500/10 font-semibold text-emerald-800 dark:text-emerald-300",
   },
   dedupe: {
     label: "Dedupe",
-    badge: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+    badge:
+      "border-amber-500/30 bg-amber-500/10 font-semibold text-amber-800 dark:text-amber-300",
   },
 };
 
@@ -105,7 +107,7 @@ function Breakdown({
   const total = rows.reduce((sum, row) => sum + row.cost_usd, 0);
 
   return (
-    <div className="flex flex-col gap-2 rounded-xl border pt-4">
+    <div className="flex min-w-0 flex-col gap-2 rounded-xl border pt-4">
       <h3 className="px-4 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
         {title}
       </h3>
@@ -119,15 +121,15 @@ function Breakdown({
               {variant === "purpose" ? "Purpose" : "Model"}
             </TableHead>
             <TableHead className="text-right">Calls</TableHead>
-            <TableHead className="text-right">Tokens</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">Tokens</TableHead>
             <TableHead className="text-right">Cost</TableHead>
-            <TableHead className="pr-4 text-right">Share</TableHead>
+            <TableHead className="hidden pr-4 text-right sm:table-cell">Share</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.label}>
-              <TableCell className="max-w-48 pl-4">
+              <TableCell className="max-w-36 pl-4 sm:max-w-48">
                 {variant === "purpose" ? (
                   <Badge
                     variant="outline"
@@ -148,13 +150,13 @@ function Breakdown({
               <TableCell className="text-right tabular-nums text-muted-foreground">
                 {row.calls}
               </TableCell>
-              <TableCell className="text-right tabular-nums text-muted-foreground">
+              <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">
                 {tokens(row.input_tokens + row.output_tokens)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {usd(row.cost_usd)}
               </TableCell>
-              <TableCell className="pr-4 text-right tabular-nums text-muted-foreground">
+              <TableCell className="hidden pr-4 text-right tabular-nums text-muted-foreground sm:table-cell">
                 {total > 0 ? `${((row.cost_usd / total) * 100).toFixed(0)}%` : "—"}
               </TableCell>
             </TableRow>
