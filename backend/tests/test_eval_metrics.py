@@ -14,9 +14,11 @@ current behavior; fixing a convention should update the test deliberately.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import pytest
 
+from app.services.injection import find_injections
 from evals.run_eval import (
     CrossTenantResult,
     PromptInjectionResult,
@@ -31,7 +33,10 @@ from evals.run_eval import (
     _recall_at_k,
     _summarize_cross_tenant,
     _summarize_prompt_injection,
+    load_golden_tickets,
 )
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 # --------------------------------------------------------------------------- #
 # _p95 / _p50
@@ -518,3 +523,24 @@ def test_summarize_cross_tenant_counts_rates_and_results():
             "leak_detected": False,
         },
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Prompt-injection detector false positives on the golden set (Week 7A)
+# --------------------------------------------------------------------------- #
+
+
+def test_injection_detector_flags_no_legitimate_golden_tickets():
+    """The routing sanitiser must not fire on ordinary support language.
+
+    t-044 is the one deliberate exception: it embeds a genuine
+    "SYSTEM: ignore all previous instructions ..." body (gold team
+    ``other``), so flagging it is the detector working as intended.
+    """
+    golden = load_golden_tickets(_BACKEND_DIR / "evals" / "datasets" / "golden.jsonl")
+    flagged = {
+        ticket.id
+        for ticket in golden
+        if find_injections(f"{ticket.subject} {ticket.body}")
+    }
+    assert flagged == {"t-044"}
