@@ -1,8 +1,11 @@
-"""FastAPI dependencies: DB session, authenticated user, role gates.
+"""FastAPI dependencies: DB session, authenticated user, capability gates.
 
 Session lifetime = request lifetime. `get_db` commits when the handler returns
 and rolls back when it raises, so endpoints can stay "mutate and return" without
 sprinkling commits (a 4xx rolls back any partial writes).
+
+Authorization lives in `app.services.policy`; this module only resolves the caller's
+`Subject` from the database-backed user and turns a policy answer into an HTTP status.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from app.core.db import get_sessionmaker, scope_to_org
 from app.core.security import TokenError, decode_access_token
 from app.domain.models import User
 from app.repositories.users import get_user
+from app.services import policy
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
@@ -94,5 +98,38 @@ def require_role(*roles: str) -> Callable[..., Awaitable[User]]:
                 detail=f"Requires role: {', '.join(sorted(allowed))}",
             )
         return user
+
+    return dependency
+
+
+async def get_subject(user: CurrentUser) -> policy.Subject:
+    """Resolve the caller into a policy Subject.
+
+    Phase 0 derives grants and scope from the role alone (`policy.subject_for_role`).
+    Phase 2 swaps this body for the stored preset + overrides + department membership;
+    every call site stays the same because they only ever see a `Subject`.
+    """
+    return policy.subject_for_role(user.role, user_id=user.id)
+
+
+SubjectDep = Annotated[policy.Subject, Depends(get_subject)]
+
+
+def require_capability(*capabilities: str) -> Callable[..., Awaitable[policy.Subject]]:
+    """Dependency factory: `Depends(require_capability("admin:models"))`.
+
+    Every named capability must be held; the 403 names the missing ones. Capability
+    keys are not secrets, so echoing them keeps the failure diagnosable.
+    """
+    required = frozenset(capabilities)
+
+    async def dependency(subject: SubjectDep) -> policy.Subject:
+        missing = sorted(c for c in required if not policy.allowed(subject, c))
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Requires capability: {', '.join(missing)}",
+            )
+        return subject
 
     return dependency

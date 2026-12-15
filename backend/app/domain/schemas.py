@@ -231,9 +231,25 @@ class UserRead(BaseModel):
     created_at: datetime
 
 
+class ScopeRead(BaseModel):
+    """ABAC scope of the current session. Phase 0 fills this from role defaults.
+
+    Defaults are the deny-everything scope, so a payload built without an explicit
+    scope never accidentally widens access.
+    """
+
+    all_departments: bool = False
+    department_ids: list[UUID] = Field(default_factory=list)
+    lead_department_ids: list[UUID] = Field(default_factory=list)
+    knowledge_mode: str = "departments"
+    knowledge_department_ids: list[UUID] = Field(default_factory=list)
+
+
 class MeResponse(BaseModel):
     user: UserRead
     org: OrganizationRead
+    capabilities: list[str] = Field(default_factory=list)
+    scope: ScopeRead = Field(default_factory=ScopeRead)
 
 
 class RegisterRequest(BaseModel):

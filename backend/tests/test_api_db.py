@@ -191,6 +191,38 @@ async def test_login_needs_org_slug_when_email_exists_twice(api: ClientFactory) 
     assert me.json()["org"]["slug"] == "acme-two"
 
 
+async def test_session_payload_carries_capabilities_and_scope(api: ClientFactory) -> None:
+    """`/me` is the UI's only channel for grants, so it must be resolved server-side."""
+    owner = await register(api, org_name="Acme Access", email="owner@access.test")
+    owner_payload = (await owner.get("/api/v1/me")).json()
+    assert "admin:org" in owner_payload["capabilities"]
+    assert "ticket:view" in owner_payload["capabilities"]
+    assert owner_payload["scope"]["all_departments"] is True
+    assert owner_payload["scope"]["knowledge_mode"] == "all"
+
+    await add_user(owner, email="req@access.test", role="requester")
+    requester = await login(api, email="req@access.test")
+    requester_payload = (await requester.get("/api/v1/me")).json()
+    capabilities = set(requester_payload["capabilities"])
+    assert "ticket:view_own" in capabilities
+    assert "ticket:view" not in capabilities
+    assert "admin:org" not in capabilities
+    assert requester_payload["scope"]["all_departments"] is False
+    assert requester_payload["scope"]["knowledge_mode"] == "departments"
+
+
+async def test_login_response_carries_the_same_session_payload(api: ClientFactory) -> None:
+    await register(api, org_name="Acme Login", email="owner@login.test")
+    anonymous = await api()
+    response = await anonymous.post(
+        "/api/v1/auth/login", json={"email": "owner@login.test", "password": PASSWORD}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert "admin:org" in body["capabilities"]
+    assert body["scope"]["knowledge_mode"] == "all"
+
+
 async def test_unauthenticated_requests_are_rejected(api: ClientFactory) -> None:
     anon = await api()
     for method, path in (

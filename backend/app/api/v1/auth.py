@@ -20,8 +20,16 @@ from app.core.security import (
     verify_password,
 )
 from app.domain.models import User
-from app.domain.schemas import LoginRequest, MeResponse, OrganizationRead, RegisterRequest, UserRead
+from app.domain.schemas import (
+    LoginRequest,
+    MeResponse,
+    OrganizationRead,
+    RegisterRequest,
+    ScopeRead,
+    UserRead,
+)
 from app.repositories import users as users_repo
+from app.services import policy
 from app.services.accounts import create_org_with_owner
 
 router = APIRouter(tags=["auth"])
@@ -30,9 +38,24 @@ _INVALID_CREDENTIALS = "Invalid email or password"
 
 
 def _me_payload(user: User, org: object) -> MeResponse:
+    """Session payload: identity, org, and the resolved authorization surface.
+
+    Capabilities and scope are recomputed from the database-backed user on every call,
+    so a role or preset change applies to the next request without a re-login and the
+    JWT never carries stale grants.
+    """
+    subject = policy.subject_for_role(user.role, user_id=user.id)
     return MeResponse(
         user=UserRead.model_validate(user),
         org=OrganizationRead.model_validate(org),
+        capabilities=sorted(subject.capabilities),
+        scope=ScopeRead(
+            all_departments=subject.all_departments,
+            department_ids=sorted(subject.department_ids),
+            lead_department_ids=sorted(subject.lead_department_ids),
+            knowledge_mode=subject.knowledge_mode,
+            knowledge_department_ids=sorted(subject.knowledge_department_ids),
+        ),
     )
 
 
