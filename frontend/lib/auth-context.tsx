@@ -21,7 +21,9 @@ import {
   ApiError,
   logout as logoutRequest,
   me as fetchMe,
+  type Capability,
   type Organization,
+  type Scope,
   type Session,
   type User,
 } from "@/lib/api";
@@ -32,6 +34,12 @@ export type AuthContextValue = {
   status: AuthStatus;
   user: User | null;
   org: Organization | null;
+  /** Capabilities granted to the caller by the API. Empty when unauthenticated. */
+  capabilities: Capability[];
+  /** ABAC scope; `null` until a session resolves. */
+  scope: Scope | null;
+  /** True when the caller holds `capability`. Never the only authorization check. */
+  can: (capability: Capability) => boolean;
   error: string | null;
   /** Re-read the session; returns the payload when authenticated. */
   refresh: () => Promise<Session | null>;
@@ -53,14 +61,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [user, setUser] = useState<User | null>(null);
   const [org, setOrg] = useState<Organization | null>(null);
+  const [capabilities, setCapabilities] = useState<Capability[]>([]);
+  const [scope, setScope] = useState<Scope | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const setSession = useCallback((session: Session) => {
     setUser(session.user);
     setOrg(session.org);
+    setCapabilities(session.capabilities);
+    setScope(session.scope);
     setError(null);
     setStatus("authenticated");
   }, []);
+
+  const clearSession = useCallback(() => {
+    setUser(null);
+    setOrg(null);
+    setCapabilities([]);
+    setScope(null);
+    setError(null);
+    setStatus("unauthenticated");
+  }, []);
+
+  const can = useCallback(
+    (capability: Capability) => capabilities.includes(capability),
+    [capabilities],
+  );
 
   const refresh = useCallback(async (): Promise<Session | null> => {
     try {
@@ -69,17 +95,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return session;
     } catch (cause) {
       if (cause instanceof ApiError && cause.isUnauthenticated) {
-        setUser(null);
-        setOrg(null);
-        setError(null);
-        setStatus("unauthenticated");
+        clearSession();
         return null;
       }
       setError(messageFor(cause));
       setStatus("error");
       return null;
     }
-  }, [setSession]);
+  }, [clearSession, setSession]);
 
   const signOut = useCallback(async () => {
     try {
@@ -88,20 +111,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // The cookie may already be gone or the API may be down. Either way the
       // local view must stop claiming a session.
     } finally {
-      setUser(null);
-      setOrg(null);
-      setError(null);
-      setStatus("unauthenticated");
+      clearSession();
     }
-  }, []);
+  }, [clearSession]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, user, org, error, refresh, setSession, signOut }),
-    [status, user, org, error, refresh, setSession, signOut],
+    () => ({
+      status,
+      user,
+      org,
+      capabilities,
+      scope,
+      can,
+      error,
+      refresh,
+      setSession,
+      signOut,
+    }),
+    [status, user, org, capabilities, scope, can, error, refresh, setSession, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

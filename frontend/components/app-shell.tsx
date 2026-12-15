@@ -34,19 +34,21 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/lib/auth-context";
+import type { Capability } from "@/lib/api";
 
 type NavItem = {
   href: string;
   label: string;
   icon: LucideIcon;
-  internalOnly?: boolean;
+  /** Omitted for items every authenticated user can see. */
+  capability?: Capability;
 };
 
 const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Inbox", icon: InboxIcon },
-  { href: "/escalations", label: "Escalations", icon: UserRoundCheckIcon, internalOnly: true },
-  { href: "/kb", label: "Knowledge base", icon: BookOpenIcon, internalOnly: true },
-  { href: "/analytics", label: "Analytics", icon: BarChart3Icon, internalOnly: true },
+  { href: "/escalations", label: "Escalations", icon: UserRoundCheckIcon, capability: "ticket:view" },
+  { href: "/kb", label: "Knowledge base", icon: BookOpenIcon, capability: "kb:read" },
+  { href: "/analytics", label: "Analytics", icon: BarChart3Icon, capability: "analytics:view" },
 ];
 
 function isActive(pathname: string, href: string): boolean {
@@ -70,13 +72,14 @@ export function AppShell({
   actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
-  const { user, org, signOut } = useAuth();
+  const { user, org, can, signOut } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
 
-  const isInternal = user?.role === "owner" || user?.role === "agent";
-  const navItems = NAV_ITEMS.filter((item) => !item.internalOnly || isInternal);
+  const navItems = NAV_ITEMS.filter(
+    (item) => item.capability === undefined || can(item.capability),
+  );
 
   async function handleSignOut() {
     setSigningOut(true);

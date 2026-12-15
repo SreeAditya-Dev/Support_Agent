@@ -18,6 +18,48 @@ export const API_BASE_URL = API_URL;
 // --------------------------------------------------------------------------- //
 export type UserRole = "owner" | "agent" | "requester";
 
+/**
+ * Capability keys, mirrored from `backend/app/services/policy.py` (the single source
+ * of truth). Owners toggle grants; this union never invents names the API can reject.
+ */
+export type Capability =
+  | "ticket:view"
+  | "ticket:view_own"
+  | "ticket:create"
+  | "ticket:reply"
+  | "ticket:internal_note"
+  | "ticket:update"
+  | "ticket:assign"
+  | "ticket:reroute"
+  | "ticket:close"
+  | "suggestion:generate"
+  | "suggestion:accept"
+  | "suggestion:reject"
+  | "escalation:create"
+  | "escalation:manage"
+  | "kb:read"
+  | "kb:read_restricted"
+  | "kb:ingest"
+  | "kb:delete"
+  | "analytics:view"
+  | "analytics:view_org"
+  | "admin:org"
+  | "admin:users"
+  | "admin:departments"
+  | "admin:routing"
+  | "admin:models"
+  | "admin:access"
+  | "admin:audit";
+
+/** ABAC scope of the current session; `null` fields mean "not resolved yet". */
+export type Scope = {
+  all_departments: boolean;
+  department_ids: string[];
+  lead_department_ids: string[];
+  knowledge_mode: "all" | "departments";
+  knowledge_department_ids: string[];
+};
+
 export type TicketStatus =
   | "new"
   | "open"
@@ -50,6 +92,8 @@ export type User = {
 export type Session = {
   user: User;
   org: Organization;
+  capabilities: Capability[];
+  scope: Scope;
 };
 
 /** Row shape returned by `GET /tickets`. */
