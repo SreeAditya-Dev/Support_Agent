@@ -145,3 +145,15 @@ export function useAuth(): AuthContextValue {
   }
   return context;
 }
+
+/** Convenience hook: true when the caller holds `capability`. UX only. */
+export function useCan(capability: Capability): boolean {
+  const { can } = useAuth();
+  return can(capability);
+}
+
+/** The caller's effective ABAC scope, or `null` until the session resolves. */
+export function useScope(): Scope | null {
+  const { scope } = useAuth();
+  return scope;
+}

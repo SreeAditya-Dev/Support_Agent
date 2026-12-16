@@ -9,6 +9,7 @@ import {
   InboxIcon,
   LifeBuoyIcon,
   LogOutIcon,
+  SettingsIcon,
   UserRoundCheckIcon,
   type LucideIcon,
 } from "lucide-react";
@@ -49,6 +50,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/escalations", label: "Escalations", icon: UserRoundCheckIcon, capability: "ticket:view" },
   { href: "/kb", label: "Knowledge base", icon: BookOpenIcon, capability: "kb:read" },
   { href: "/analytics", label: "Analytics", icon: BarChart3Icon, capability: "analytics:view" },
+  { href: "/admin", label: "Administration", icon: SettingsIcon, capability: "admin:org" },
 ];
 
 function isActive(pathname: string, href: string): boolean {

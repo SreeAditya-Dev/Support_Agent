@@ -86,6 +86,7 @@ export type User = {
   name: string;
   locale: string;
   role: UserRole;
+  active: boolean;
   created_at: string;
 };
 
@@ -312,6 +313,12 @@ function extractDetail(payload: unknown): string | null {
 
   const detail = (payload as { detail?: unknown }).detail;
   if (typeof detail === "string") return detail;
+
+  // Structured errors (e.g. unknown department ids) carry `{ message, ... }`.
+  if (detail !== null && typeof detail === "object" && !Array.isArray(detail)) {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === "string") return message;
+  }
 
   // FastAPI validation errors: [{ type, loc, msg, input }]
   if (Array.isArray(detail)) {
@@ -957,5 +964,205 @@ export function getAnalyticsSummary(params: RoutingAnalyticsParams = {}) {
 export function getHealth() {
   return request<{ status: string; app: string; version: string; env: string }>(
     "/api/v1/health",
+  );
+}
+
+// --------------------------------------------------------------------------- //
+// access model — People + Access admin (Phase 2)
+// --------------------------------------------------------------------------- //
+export type AdminUserDepartment = {
+  id: string;
+  name: string;
+  is_lead: boolean;
+};
+
+export type AdminUserProfileSummary = {
+  all_departments: boolean;
+  knowledge_mode: "all" | "departments";
+  suggestion_accept_threshold: number;
+  max_daily_suggestions: number | null;
+};
+
+export type AdminUser = User & {
+  departments: AdminUserDepartment[];
+  profile: AdminUserProfileSummary;
+};
+
+export type AdminUserCreateInput = {
+  email: string;
+  password: string;
+  name?: string;
+  role?: UserRole;
+};
+
+export type AdminUserUpdate = {
+  name?: string;
+  role?: UserRole;
+  active?: boolean;
+};
+
+export type AgentProfileDepartment = {
+  id: string;
+  name: string;
+  is_lead: boolean;
+};
+
+export type CapabilityEffect = "grant" | "deny";
+
+/** `GET /admin/users/{id}/profile` — merged role, scope, overrides, guards. */
+export type AgentProfile = {
+  user_id: string;
+  org_id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  active: boolean;
+  departments: AgentProfileDepartment[];
+  all_departments: boolean;
+  knowledge_mode: "all" | "departments";
+  knowledge_department_ids: string[];
+  overrides: Record<string, CapabilityEffect>;
+  suggestion_accept_threshold: number;
+  max_daily_suggestions: number | null;
+  notes: string;
+  /** Capabilities the role grants before per-user overrides. */
+  role_capabilities: string[];
+};
+
+export type AgentProfileUpdateInput = {
+  role?: UserRole;
+  departments: Array<{ department_id: string; is_lead: boolean }>;
+  all_departments: boolean;
+  knowledge_mode: "all" | "departments";
+  knowledge_department_ids: string[];
+  overrides: Record<string, CapabilityEffect>;
+  suggestion_accept_threshold: number;
+  max_daily_suggestions: number | null;
+  notes: string;
+};
+
+export type UserPreview = {
+  tickets_visible: number;
+  documents_visible: number;
+  capabilities: string[];
+};
+
+export type CapabilityRead = {
+  key: string;
+  label: string;
+  group: string;
+};
+
+export type RolePreset = {
+  role: string;
+  capabilities: Capability[];
+  updated_at: string | null;
+  updated_by: string | null;
+};
+
+export type RolesResponse = {
+  presets: RolePreset[];
+  defaults: Record<string, Capability[]>;
+  catalog: CapabilityRead[];
+};
+
+export type DepartmentCounts = {
+  children: number;
+  teams: number;
+  tickets: number;
+  documents: number;
+  members: number;
+};
+
+export type DepartmentNode = {
+  id: string;
+  org_id: string;
+  parent_id: string | null;
+  name: string;
+  slug: string;
+  description: string;
+  active: boolean;
+  created_at: string;
+  counts: DepartmentCounts;
+  children: DepartmentNode[];
+};
+
+/** Owner-only (`admin:users`). */
+export function listAdminUsers() {
+  return request<{ items: AdminUser[] }>("/api/v1/admin/users");
+}
+
+export function createAdminUser(input: AdminUserCreateInput) {
+  return request<AdminUser>("/api/v1/admin/users", {
+    method: "POST",
+    body: {
+      email: input.email,
+      password: input.password,
+      name: input.name ?? "",
+      role: input.role ?? "requester",
+    },
+  });
+}
+
+export function updateAdminUser(userId: string, patch: AdminUserUpdate) {
+  return request<AdminUser>(`/api/v1/admin/users/${userId}`, {
+    method: "PATCH",
+    body: patch,
+  });
+}
+
+export function getAgentProfile(userId: string) {
+  return request<AgentProfile>(`/api/v1/admin/users/${userId}/profile`);
+}
+
+export function updateAgentProfile(
+  userId: string,
+  input: AgentProfileUpdateInput,
+) {
+  return request<AgentProfile>(`/api/v1/admin/users/${userId}/profile`, {
+    method: "PUT",
+    body: {
+      role: input.role,
+      departments: input.departments.map((row) => ({
+        department_id: row.department_id,
+        is_lead: row.is_lead,
+      })),
+      all_departments: input.all_departments,
+      knowledge_mode: input.knowledge_mode,
+      knowledge_department_ids: input.knowledge_department_ids,
+      overrides: input.overrides,
+      suggestion_accept_threshold: input.suggestion_accept_threshold,
+      max_daily_suggestions: input.max_daily_suggestions,
+      notes: input.notes,
+    },
+  });
+}
+
+export function getUserPreview(userId: string) {
+  return request<UserPreview>(`/api/v1/admin/users/${userId}/preview`);
+}
+
+/** Owner-only (`admin:access`). */
+export function getRoles() {
+  return request<RolesResponse>("/api/v1/admin/roles");
+}
+
+export function updateRolePreset(role: string, capabilities: Capability[]) {
+  return request<RolePreset>(`/api/v1/admin/roles/${role}`, {
+    method: "PATCH",
+    body: { capabilities },
+  });
+}
+
+export function resetRolePresets() {
+  return request<RolesResponse>("/api/v1/admin/roles/reset", {
+    method: "POST",
+  });
+}
+
+/** Full department tree (including archived nodes) for admin screens. */
+export function listAdminDepartments() {
+  return request<DepartmentNode[]>(
+    "/api/v1/admin/departments?include_inactive=true",
   );
 }
