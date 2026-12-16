@@ -353,6 +353,48 @@ SCHEMA_STATEMENTS = [
     # access model (0009)
     "CREATE INDEX IF NOT EXISTS suggestions_org_requested_by_created "
     "ON suggestions (org_id, requested_by, created_at DESC)",
+    # ----------------------------------------------- provider configuration (0010)
+    """
+    CREATE TABLE IF NOT EXISTS provider_credentials (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        kind text NOT NULL CHECK (kind IN
+            ('google','anthropic','openai','nvidia','azure_openai','openai_compatible')),
+        label text NOT NULL,
+        base_url text NULL,
+        api_key_ciphertext text NULL,
+        api_key_last4 text NULL,
+        api_key_fingerprint text NULL,
+        key_version smallint NOT NULL DEFAULT 1,
+        extra jsonb NOT NULL DEFAULT '{}'::jsonb,
+        status text NOT NULL DEFAULT 'unverified'
+            CHECK (status IN ('unverified','ok','error','disabled')),
+        last_checked_at timestamptz NULL,
+        last_error text NULL,
+        created_by uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (org_id, kind, label)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS model_bindings (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        purpose text NOT NULL CHECK (purpose IN ('decision','generation','embedding','groundedness')),
+        credential_id uuid NOT NULL REFERENCES provider_credentials(id) ON DELETE RESTRICT,
+        model_id text NOT NULL,
+        params jsonb NOT NULL DEFAULT '{}'::jsonb,
+        fallback_credential_id uuid NULL REFERENCES provider_credentials(id) ON DELETE SET NULL,
+        fallback_model_id text NULL,
+        input_price_per_mtok numeric(12,6) NULL,
+        output_price_per_mtok numeric(12,6) NULL,
+        active boolean NOT NULL DEFAULT true,
+        updated_by uuid NULL REFERENCES users(id) ON DELETE SET NULL,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (org_id, purpose)
+    )
+    """,
     # One `General` department per org so new teams have a default home. Existing
     # tickets/documents stay NULL (org-wide) rather than being guessed into it.
     """
@@ -405,6 +447,8 @@ EXPECTED_TABLES = [
     "role_presets",
     "user_permission_overrides",
     "agent_profiles",
+    "provider_credentials",
+    "model_bindings",
 ]
 
 

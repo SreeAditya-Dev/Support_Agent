@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     app_base_url: str = "http://localhost:8000"
     web_origin: str = "http://localhost:3000"
     secret_key: str = "dev-only-change-me"
+    # Comma-separated urlsafe-base64 32-byte Fernet keys. The first key encrypts;
+    # every key decrypts (rotation). Never derived from `secret_key` (plan §8.2).
+    credentials_encryption_key: str = ""
 
     # ---------- infra ----------
     database_url: str = "postgresql+asyncpg://triagedesk:triagedesk@localhost:5432/triagedesk"
