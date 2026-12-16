@@ -18,6 +18,17 @@ tickets/KB/retrieval/citations/dedupe, `can_write_document` on ingest/delete, ro
 converted to `require_capability`. Committed in `71d180e`, `6de7d7a`, `a36f709`. Verified
 2026-12-16: `pytest -q` 377 passed / 82 DB-gated skipped, `ruff check app` clean,
 `RUN_DB_TESTS=1 scripts/run_db_tests.py tests/test_departments_db.py tests/test_rls.py` 13 passed.
+
+**Phase 2 complete** (2026-12-16) — migration `0009_access_model.py` + `init_db.py`
+mirror/RLS/grants (`role_presets`, `user_permission_overrides`, `agent_profiles`,
+`users.active`, `suggestions.requested_by`), preset seeding + override validation, stored
+presets/overrides/profiles in `build_subject`, the `app/api/v1/admin/` package (users,
+profile, preview, roles, reset; old `admin.py` removed), the UTC-day suggestion cap (`429` at
+`max_daily_suggestions`, no Redis), inactive-user rejection, and the People (table + 4-tab
+profile sheet) and Access (preset matrix) screens under `/admin`. Committed in `a85730d`,
+`3435032`, `5f3d10f`, `aa7a51f`, `117e442`. Verified 2026-12-16: `pytest -q` 405 passed /
+88 DB-gated skipped, `ruff check app` clean, `tests/test_access_db.py` 6 passed via
+`scripts/run_db_tests.py`, `npm run typecheck` and `npm run build` clean.
 Date: 2026-12-15
 Scope: backend authorization + admin API, frontend admin console, provider/model configuration
 Related: `PLAN.md` §5 (routing), §7 (data model), §8 (API), §10 (cost), ADR 0004 (provider abstraction), ADR 0005/0009 (multi-tenant RLS)
@@ -1136,6 +1147,11 @@ the DB-gated department/RLS tests (13 passed via `scripts/run_db_tests.py`).
   returns 429 at the limit and resets at UTC midnight.
 - **Exit:** an owner can fully configure an agent from the UI, and the agent's next request
   reflects it.
+
+**Delivered 2026-12-16.** All bullets landed across `a85730d`, `3435032`, `5f3d10f`,
+`aa7a51f`, `117e442`; exit gate verified with the unit suite (405 passed / 88 DB-gated
+skipped), `ruff check app` clean, `tests/test_access_db.py` (6 passed via
+`scripts/run_db_tests.py`), and clean frontend typecheck + build. Phases 3–5 remain.
 
 ### Phase 3 — Providers, models, budget (4–5 days)
 

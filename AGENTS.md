@@ -25,11 +25,23 @@
   tickets (`GET /tickets/{id}/related`: embed → cosine → threshold → one Decision call,
   never auto-merges); escalation with an internal handoff summary (`POST /tickets/{id}/escalate`);
   feedback rows on accept/edit/reject; and the cost ledger (`GET /analytics/costs`).
-  All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0007`). RLS is enforced per request
+  All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0009`). RLS is enforced per request
   (`scope_to_org` switches to the non-bypass role `triagedesk_app`; ADR 0009). `GET /analytics/summary`
-  adds the outcome metrics. The Arq worker, Docker Compose, and CI are **not implemented**.
-- Git repo on `main`, remote `origin` → `github.com/SreeAditya-Dev/Support_Agent`. No CI
-  workflow yet; verification is via the local scripts below, not git/CI.
+  adds the outcome metrics. The Arq worker and Docker Compose are **not implemented**.
+- RBAC/ABAC admin console Phases 0–2 landed (`docs/plans/rbac-abac-admin-console.md`):
+  capability policy + `/me` capabilities/scope, departments + `audit_log` (0008), and the
+  access model (0009: `role_presets`, `user_permission_overrides`, `agent_profiles`,
+  `users.active`, `suggestions.requested_by`). `app/api/v1/admin/` is a package — `users.py`
+  (people/profile/preview, last-owner guard), `access.py` (role presets/reset),
+  `routing.py` (teams), `audit.py`. Effective capabilities come from the org's stored preset
+  + per-user overrides (deny wins; `admin:org` owner-only; requesters fixed; missing rows
+  fall back to code defaults). Suggestion routes are capability-gated and enforce
+  `agent_profiles.max_daily_suggestions` via a Postgres UTC-day count
+  (`suggestions.requested_by`, 429 at the limit). `/admin/people` and `/admin/access` are
+  live; other admin tabs are placeholders (Phases 3–5 not started).
+- Git repo on `main`, remote `origin` → `github.com/SreeAditya-Dev/Support_Agent`.
+  `.github/workflows/ci.yml` runs backend `ruff check app` + `pytest -q` (no Postgres, so
+  DB-gated tests skip there); full verification also uses the local scripts below.
 - Commit history is Conventional Commits, one concern per commit (`chore:`, `docs:`,
   `feat(api):`, `feat(web):`, `feat(infra):`, `test(api):`, `test(e2e):`). 52 files tracked;
   `.env`, `.env.local`, `.venv/`, `node_modules/`, `.next/`, and `.opencode/` are ignored.
@@ -40,7 +52,7 @@ Backend — use the existing venv (`.venv` is already installed; if missing, run
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q                  # 426 collected: 350 passed, 76 DB-gated skipped
+.\.venv\Scripts\python.exe -m pytest -q                  # 493 collected: 405 passed, 88 DB-gated skipped
 .\.venv\Scripts\python.exe -m pytest tests/test_routing.py::test_fake_router_routes_billing -q
 .\.venv\Scripts\python.exe -m ruff check app
 .\.venv\Scripts\python.exe -m alembic upgrade head
@@ -122,8 +134,8 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - `scripts/smoke_stack.py` force-kills whatever listens on :3000/:8000 before and after the run. Do not run it if other servers on those ports matter. It expects `backend/.venv`.
 - It runs `npm run start`, so `npm run build` must be current after any frontend change.
 - Baseline checks (verified 2026-12-08): `ruff check app` passes; `ruff check .` fails only with 4 pre-existing E501s in `scripts/init_db.py`; `mypy app` has 6 pre-existing `dict` type-arg errors. Treat these as baseline, not regressions — do not "fix" them as part of unrelated work.
-- `pytest -q` = 426 collected: 350 run without network/DB and 76 DB tests skip unless
-  `RUN_DB_TESTS=1` (URL/slug normalisation, capability presets + ABAC predicates in
+- `pytest -q` = 493 collected: 405 run without network/DB and 88 DB tests skip unless
+  `RUN_DB_TESTS=1` (access-model composition/validation, URL/slug normalisation, capability presets + ABAC predicates in
   `app/services/policy.py`, RBAC rules, Argon2/JWT helpers, KB chunking/HTML/MIME/SSRF/RRF,
   routing bands/margin/fallback, citation validation/groundedness gate, dedupe
   thresholds/verification, cost aggregation). `tests/conftest.py` pins all three provider
@@ -142,4 +154,4 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - The `fake` generation provider returns canned text, so the groundedness gate is effectively inert in tests. "Unsupported answers refuse" can only be proven with `GENERATION_PROVIDER=live` and `DECISION_PROVIDER=live`.
 - README's “Week 0 / ~$95/mo” lines are stale; `PLAN.md` §10 has the current ~$31/mo model. Prefer code and scripts over README prose.
 
-Design context: `PLAN.md` §3–§5 (architecture/routing) and §10 (cost); provider details: `backend/README.md`.
+Design context: `PLAN.md` §3–§5 (architecture/routing) and §10 (cost); RBAC/ABAC admin console plan: `docs/plans/rbac-abac-admin-console.md`; provider details: `backend/README.md`.
