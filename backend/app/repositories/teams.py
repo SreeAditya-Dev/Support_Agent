@@ -18,6 +18,7 @@ async def create_team(
     description: str = "",
     keywords: list[str] | None = None,
     active: bool = True,
+    department_id: UUID | None = None,
 ) -> Team:
     team = Team(
         org_id=org_id,
@@ -25,6 +26,7 @@ async def create_team(
         description=description,
         keywords=keywords or [],
         active=active,
+        department_id=department_id,
     )
     session.add(team)
     await session.flush()

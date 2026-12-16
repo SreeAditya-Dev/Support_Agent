@@ -763,6 +763,8 @@ async def ingest_text(
     product: str | None = None,
     version: str | None = None,
     locale: str = "en",
+    department_id: UUID | None = None,
+    classification: str = "internal",
 ) -> IngestedDocument:
     """Chunk, embed and persist one document. Idempotent on `(org, content_hash)`."""
     normalized = normalize_text(content)
@@ -793,6 +795,8 @@ async def ingest_text(
             locale=locale,
             status=KbDocumentStatus.pending.value,
             content_hash=digest,
+            department_id=department_id,
+            classification=classification,
         )
     elif reused:
         chunk_count = await kb_repo.count_chunks(session, org_id=org_id, document_id=document.id)
@@ -817,6 +821,8 @@ async def ingest_text(
         document.product = product
         document.version = version
         document.locale = locale
+        document.department_id = department_id
+        document.classification = classification
 
     document.status = KbDocumentStatus.pending.value
     await session.flush()
@@ -862,6 +868,8 @@ async def ingest_file(
     product: str | None = None,
     version: str | None = None,
     locale: str = "en",
+    department_id: UUID | None = None,
+    classification: str = "internal",
 ) -> IngestedDocument:
     """Ingest an uploaded file (PDF/MD/TXT/HTML)."""
     if not data:
@@ -889,6 +897,8 @@ async def ingest_file(
         product=product,
         version=version,
         locale=locale,
+        department_id=department_id,
+        classification=classification,
     )
 
 
@@ -901,6 +911,8 @@ async def ingest_url(
     product: str | None = None,
     version: str | None = None,
     locale: str = "en",
+    department_id: UUID | None = None,
+    classification: str = "internal",
 ) -> IngestedDocument:
     """Fetch one page and ingest it. Single page only — no crawling."""
     data, content_type = await fetch_url(url)
@@ -918,6 +930,8 @@ async def ingest_url(
         product=product,
         version=version,
         locale=locale,
+        department_id=department_id,
+        classification=classification,
     )
 
 

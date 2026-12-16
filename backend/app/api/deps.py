@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,7 @@ from app.core.config import get_settings
 from app.core.db import get_sessionmaker, scope_to_org
 from app.core.security import TokenError, decode_access_token
 from app.domain.models import User
+from app.repositories import departments as departments_repo
 from app.repositories.users import get_user
 from app.services import policy
 
@@ -102,17 +104,57 @@ def require_role(*roles: str) -> Callable[..., Awaitable[User]]:
     return dependency
 
 
-async def get_subject(user: CurrentUser) -> policy.Subject:
-    """Resolve the caller into a policy Subject.
+async def get_subject(user: CurrentUser, db: DbSession) -> policy.Subject:
+    """Resolve the caller into a policy Subject, including department membership.
 
-    Phase 0 derives grants and scope from the role alone (`policy.subject_for_role`).
-    Phase 2 swaps this body for the stored preset + overrides + department membership;
-    every call site stays the same because they only ever see a `Subject`.
+    Grants still come from the role preset (Phase 2 swaps in stored presets and
+    overrides); **scope** comes from `user_departments` as of Phase 1. A user with no
+    membership rows stays org-wide, so landing the table hid nothing (plan §4.3).
+
+    One extra query per request, on the same session as `get_current_user` — FastAPI
+    caches the `DbSession` dependency, so this is not a second connection.
     """
-    return policy.subject_for_role(user.role, user_id=user.id)
+    memberships = await departments_repo.memberships_for_user(
+        db, org_id=user.org_id, user_id=user.id
+    )
+    return policy.subject_for_user(
+        user.role,
+        user_id=user.id,
+        org_id=user.org_id,
+        department_ids=frozenset(m.department_id for m in memberships),
+        lead_department_ids=frozenset(m.department_id for m in memberships if m.is_lead),
+    )
 
 
 SubjectDep = Annotated[policy.Subject, Depends(get_subject)]
+
+
+async def get_ticket_scope(subject: SubjectDep) -> policy.TicketScope:
+    return policy.ticket_scope(subject)
+
+
+TicketScopeDep = Annotated[policy.TicketScope, Depends(get_ticket_scope)]
+
+
+async def get_retrieval_scope(subject: SubjectDep) -> policy.RetrievalScope:
+    return policy.retrieval_scope(subject)
+
+
+RetrievalScopeDep = Annotated[policy.RetrievalScope, Depends(get_retrieval_scope)]
+
+
+def subject_org_id(subject: policy.Subject) -> UUID:
+    """The caller's org; every request-time Subject carries one.
+
+    Role-level Subjects (presets, unit tests) have none, so a handler that needs the
+    org fails loudly instead of writing rows scoped to `None`.
+    """
+    if subject.org_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Session is missing its organisation",
+        )
+    return subject.org_id
 
 
 def require_capability(*capabilities: str) -> Callable[..., Awaitable[policy.Subject]]:

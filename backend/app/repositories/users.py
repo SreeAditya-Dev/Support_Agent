@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Collection
 from uuid import UUID
 
 from sqlalchemy import select
@@ -82,6 +83,22 @@ async def get_user_by_email(session: AsyncSession, *, org_id: UUID, email: str) 
 async def list_users(session: AsyncSession, *, org_id: UUID, limit: int = 100) -> list[User]:
     result = await session.scalars(
         select(User).where(User.org_id == org_id).order_by(User.created_at.desc()).limit(limit)
+    )
+    return list(result)
+
+
+async def get_users_by_ids(
+    session: AsyncSession, *, org_id: UUID, user_ids: Collection[UUID]
+) -> list[User]:
+    """The subset of `user_ids` that exists in this org — the membership guard.
+
+    Returns rows rather than a boolean so a caller can name the missing ids and
+    report `user.name`/`user.email` without a second query.
+    """
+    if not user_ids:
+        return []
+    result = await session.scalars(
+        select(User).where(User.org_id == org_id, User.id.in_(list(user_ids)))
     )
     return list(result)
 

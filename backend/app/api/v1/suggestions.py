@@ -23,7 +23,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import CurrentUser, DbSession
+from app.api.deps import CurrentUser, DbSession, RetrievalScopeDep, TicketScopeDep
+from app.api.v1.visibility import visible_ticket
 from app.domain.models import Ticket as TicketModel
 from app.domain.models import TicketMessage
 from app.domain.schemas import (
@@ -36,6 +37,7 @@ from app.repositories import feedback as feedback_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import tickets as tickets_repo
 from app.services.answering import _safe_suggest
+from app.services.policy import RetrievalScope
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,7 @@ async def _stream_suggestion(
     org_id: UUID,
     ticket: TicketModel,
     recent_messages: list[TicketMessage],
+    scope: RetrievalScope,
 ) -> StreamingResponse:
     """Stream real pipeline progress, then the finished suggestion.
 
@@ -105,6 +108,7 @@ async def _stream_suggestion(
                 recent_messages=recent_messages,
                 org_id=org_id,
                 on_stage=report,
+                scope=scope,
             )
             payload = _suggestion_to_schema(suggestion).model_dump(mode="json")
             await queue.put(("suggestion", json.dumps(payload)))
@@ -149,6 +153,8 @@ async def generate_suggestion(
     ticket_id: UUID,
     user: CurrentUser,
     db: DbSession,
+    ticket_scope: TicketScopeDep,
+    retrieval_scope: RetrievalScopeDep,
     payload: GenerateSuggestionRequest | None = None,
     stream: bool = Query(default=False),
 ) -> SuggestionRead | StreamingResponse:
@@ -156,12 +162,13 @@ async def generate_suggestion(
 
     Requires owner or agent role. Requesters receive 403.
     Pass ?stream=true to receive SSE progress events.
+
+    `retrieval_scope` is the knowledge boundary: every chunk offered to the model,
+    and therefore every citable chunk, is filtered to it (plan §4.4).
     """
     _require_agent(user.role)
 
-    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
-    if ticket is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    ticket = await visible_ticket(db, user, ticket_id, ticket_scope)
 
     recent_messages = await tickets_repo.list_messages(
         db,
@@ -177,6 +184,7 @@ async def generate_suggestion(
             org_id=user.org_id,
             ticket=ticket,
             recent_messages=recent_messages,
+            scope=retrieval_scope,
         )
 
     suggestion = await _safe_suggest(
@@ -184,6 +192,7 @@ async def generate_suggestion(
         ticket=ticket,
         recent_messages=recent_messages,
         org_id=user.org_id,
+        scope=retrieval_scope,
     )
     return _suggestion_to_schema(suggestion)
 

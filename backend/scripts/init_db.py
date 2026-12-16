@@ -200,6 +200,72 @@ SCHEMA_STATEMENTS = [
         created_at    timestamptz NOT NULL DEFAULT now()
     )
     """,
+    # ---------------------------------------------------- departments / auditing
+    # Scope hierarchy, deliberately separate from `teams` (which stays the Decision
+    # call's routing taxonomy). `department_id IS NULL` means org-wide.
+    """
+    CREATE TABLE IF NOT EXISTS departments (
+        id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id      uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        parent_id   uuid REFERENCES departments (id) ON DELETE RESTRICT,
+        name        text NOT NULL,
+        slug        text NOT NULL,
+        description text NOT NULL DEFAULT '',
+        active      boolean NOT NULL DEFAULT true,
+        created_at  timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_departments (
+        org_id        uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        user_id       uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        department_id uuid NOT NULL REFERENCES departments (id) ON DELETE CASCADE,
+        is_lead       boolean NOT NULL DEFAULT false,
+        PRIMARY KEY (user_id, department_id)
+    )
+    """,
+    # Append-only for the application role; the REVOKE lives in migration 0008.
+    """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id     uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        actor_id   uuid REFERENCES users (id) ON DELETE SET NULL,
+        action     text NOT NULL,
+        entity     text NOT NULL,
+        entity_id  uuid,
+        before     jsonb,
+        after      jsonb,
+        metadata   jsonb NOT NULL DEFAULT '{}'::jsonb,
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    # Scope + embedding provenance columns. ADD COLUMN IF NOT EXISTS so this works on
+    # an existing database as well as a fresh one (mirrors migration 0008).
+    "ALTER TABLE teams ADD COLUMN IF NOT EXISTS department_id uuid "
+    "REFERENCES departments (id) ON DELETE SET NULL",
+    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS department_id uuid "
+    "REFERENCES departments (id) ON DELETE SET NULL",
+    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS embedding_model text",
+    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS embedding_updated_at timestamptz",
+    "ALTER TABLE kb_documents ADD COLUMN IF NOT EXISTS department_id uuid "
+    "REFERENCES departments (id) ON DELETE SET NULL",
+    "ALTER TABLE kb_documents ADD COLUMN IF NOT EXISTS classification text "
+    "NOT NULL DEFAULT 'internal'",
+    "ALTER TABLE kb_documents ADD COLUMN IF NOT EXISTS embedding_model text",
+    "ALTER TABLE kb_documents ADD COLUMN IF NOT EXISTS embedding_dimensions integer",
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'kb_documents_classification_check'
+        ) THEN
+            ALTER TABLE kb_documents
+                ADD CONSTRAINT kb_documents_classification_check
+                CHECK (classification IN ('public', 'internal', 'restricted'));
+        END IF;
+    END
+    $$
+    """,
     # ------------------------------------------------------------------ indexes
     "CREATE INDEX IF NOT EXISTS ix_users_org ON users (org_id)",
     "CREATE INDEX IF NOT EXISTS ix_tickets_org_status_created ON tickets (org_id, status, created_at DESC)",
@@ -215,6 +281,32 @@ SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS ix_feedback_ticket ON feedback (ticket_id)",
     "CREATE INDEX IF NOT EXISTS ix_feedback_suggestion ON feedback (suggestion_id)",
     "CREATE INDEX IF NOT EXISTS ix_feedback_org_created ON feedback (org_id, created_at DESC)",
+    # departments / membership / audit
+    "CREATE UNIQUE INDEX IF NOT EXISTS departments_org_slug ON departments (org_id, slug)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS departments_org_parent_name "
+    "ON departments (org_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'::uuid), "
+    "lower(name))",
+    "CREATE INDEX IF NOT EXISTS ix_departments_org_parent ON departments (org_id, parent_id)",
+    "CREATE INDEX IF NOT EXISTS ix_user_departments_org_user ON user_departments (org_id, user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_user_departments_org_dept "
+    "ON user_departments (org_id, department_id)",
+    "CREATE INDEX IF NOT EXISTS tickets_org_department "
+    "ON tickets (org_id, department_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS kb_documents_org_department "
+    "ON kb_documents (org_id, department_id, status)",
+    "CREATE INDEX IF NOT EXISTS kb_documents_org_embedding_model "
+    "ON kb_documents (org_id, embedding_model)",
+    "CREATE INDEX IF NOT EXISTS teams_org_department ON teams (org_id, department_id)",
+    "CREATE INDEX IF NOT EXISTS audit_log_org_created ON audit_log (org_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS audit_log_org_action ON audit_log (org_id, action)",
+    # One `General` department per org so new teams have a default home. Existing
+    # tickets/documents stay NULL (org-wide) rather than being guessed into it.
+    """
+    INSERT INTO departments (org_id, name, slug)
+    SELECT o.id, 'General', 'general'
+    FROM organizations o
+    WHERE NOT EXISTS (SELECT 1 FROM departments d WHERE d.org_id = o.id)
+    """,
     # retrieval: HNSW for vectors, GIN for full-text
     """
     CREATE INDEX IF NOT EXISTS ix_kb_chunks_embedding
@@ -243,6 +335,9 @@ EXPECTED_TABLES = [
     "model_calls",
     "escalations",
     "feedback",
+    "departments",
+    "user_departments",
+    "audit_log",
 ]
 
 

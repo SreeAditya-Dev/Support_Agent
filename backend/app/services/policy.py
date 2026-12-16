@@ -33,7 +33,9 @@ REQUESTER_ALLOWED_STATUSES = frozenset({"closed"})
 # Capabilities the code itself reasons about. Everything else is declarative.
 ADMIN_ORG = "admin:org"
 ADMIN_USERS = "admin:users"
+ADMIN_DEPARTMENTS = "admin:departments"
 ADMIN_ROUTING = "admin:routing"
+ADMIN_AUDIT = "admin:audit"
 TICKET_VIEW = "ticket:view"
 TICKET_VIEW_OWN = "ticket:view_own"
 TICKET_UPDATE = "ticket:update"
@@ -86,11 +88,11 @@ CAPABILITIES: dict[str, Capability] = {
         Capability("analytics:view_org", "Org-wide analytics", "Analytics"),
         Capability(ADMIN_ORG, "Full administration", "Administration"),
         Capability(ADMIN_USERS, "Manage people and roles", "Administration"),
-        Capability("admin:departments", "Manage the department tree", "Administration"),
+        Capability(ADMIN_DEPARTMENTS, "Manage the department tree", "Administration"),
         Capability(ADMIN_ROUTING, "Manage teams and taxonomy", "Administration"),
         Capability("admin:models", "Manage providers and models", "Administration"),
         Capability("admin:access", "Edit role presets and overrides", "Administration"),
-        Capability("admin:audit", "Read the audit log", "Administration"),
+        Capability(ADMIN_AUDIT, "Read the audit log", "Administration"),
     )
 }
 
@@ -141,6 +143,7 @@ class Subject:
     role: str
     capabilities: frozenset[str]
     user_id: UUID | None = None
+    org_id: UUID | None = None
     department_ids: frozenset[UUID] = frozenset()
     lead_department_ids: frozenset[UUID] = frozenset()
     all_departments: bool = False
@@ -179,6 +182,82 @@ def subject_for_role(role: str, *, user_id: UUID | None = None) -> Subject:
         user_id=user_id,
         all_departments=sees_org,
         knowledge_mode="all" if sees_org else "departments",
+    )
+
+
+def subject_for_user(
+    role: str,
+    *,
+    user_id: UUID,
+    org_id: UUID | None = None,
+    department_ids: frozenset[UUID] = frozenset(),
+    lead_department_ids: frozenset[UUID] = frozenset(),
+) -> Subject:
+    """Build a Subject from the role preset plus the user's department membership.
+
+    Phase 1 has no `agent_profiles` row yet (that is migration 0009), so knowledge scope
+    is derived from membership: a scoped agent may quote what their departments hold, and
+    an unscoped one may quote the whole org. Two rules keep this a *bridge* rather than a
+    behaviour change:
+
+    * an internal user with **no** membership rows stays org-wide, so nobody loses
+      visibility the moment the migration lands (the backfill principle: hide nothing);
+    * an owner is always org-wide, because scoping the only role that can undo a mistake
+      is the one unrecoverable lockout (plan §4.2).
+    """
+    capabilities = capabilities_for_role(role)
+    internal = TICKET_VIEW in capabilities
+    all_departments = internal and (role == OWNER or not department_ids)
+    knowledge_mode: KnowledgeMode = "all" if all_departments else "departments"
+    return Subject(
+        role=role,
+        capabilities=capabilities,
+        user_id=user_id,
+        org_id=org_id,
+        department_ids=frozenset(department_ids),
+        lead_department_ids=frozenset(lead_department_ids),
+        all_departments=all_departments,
+        knowledge_mode=knowledge_mode,
+        knowledge_department_ids=frozenset() if all_departments else frozenset(department_ids),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TicketScope:
+    """What a query may return, derived once per request from a Subject.
+
+    Repositories take this instead of a `Subject`: they need three booleans, not the
+    caller's capabilities, and passing the whole subject invites a repository to start
+    making permission decisions (plan §4.7).
+    """
+
+    viewer_id: UUID | None = None
+    all_departments: bool = True
+    department_ids: frozenset[UUID] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalScope:
+    """Filters applied to KB candidates *before* ranking, never after (plan §4.4)."""
+
+    all_departments: bool = True
+    department_ids: frozenset[UUID] = frozenset()
+    allow_restricted: bool = False
+
+
+def ticket_scope(subject: Subject) -> TicketScope:
+    return TicketScope(
+        viewer_id=subject.user_id,
+        all_departments=subject.all_departments,
+        department_ids=subject.department_ids,
+    )
+
+
+def retrieval_scope(subject: Subject) -> RetrievalScope:
+    return RetrievalScope(
+        all_departments=subject.knowledge_mode == "all",
+        department_ids=subject.knowledge_department_ids,
+        allow_restricted=allowed(subject, KB_READ_RESTRICTED),
     )
 
 

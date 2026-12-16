@@ -116,6 +116,14 @@ class KbDocumentStatus(StrEnum):
     failed = "failed"
 
 
+class KbClassification(StrEnum):
+    """Who may quote a document. Enforced in retrieval SQL (plan §4.3)."""
+
+    public = "public"
+    internal = "internal"
+    restricted = "restricted"
+
+
 class KbIngestRequest(BaseModel):
     """JSON paste path (`POST /kb/documents`)."""
 
@@ -125,6 +133,8 @@ class KbIngestRequest(BaseModel):
     product: str | None = Field(default=None, max_length=120)
     version: str | None = Field(default=None, max_length=64)
     locale: str = Field(default="en", max_length=16)
+    department_id: UUID | None = None
+    classification: KbClassification = KbClassification.internal
 
 
 class KbSourceCreate(BaseModel):
@@ -135,6 +145,8 @@ class KbSourceCreate(BaseModel):
     product: str | None = Field(default=None, max_length=120)
     version: str | None = Field(default=None, max_length=64)
     locale: str = Field(default="en", max_length=16)
+    department_id: UUID | None = None
+    classification: KbClassification = KbClassification.internal
 
 
 class KbDocumentRead(BaseModel):
@@ -151,6 +163,8 @@ class KbDocumentRead(BaseModel):
     content_hash: str | None
     updated_at: datetime
     chunk_count: int = 0
+    department_id: UUID | None = None
+    classification: KbClassification = KbClassification.internal
 
 
 class KbIngestResponse(BaseModel):
@@ -287,6 +301,7 @@ class TeamCreate(BaseModel):
     description: str = Field(default="", max_length=500)
     keywords: list[str] = Field(default_factory=list, max_length=50)
     active: bool = True
+    department_id: UUID | None = None
 
 
 class TeamUpdate(BaseModel):
@@ -294,6 +309,7 @@ class TeamUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     keywords: list[str] | None = Field(default=None, max_length=50)
     active: bool | None = None
+    department_id: UUID | None = None
 
 
 class TeamRead(BaseModel):
@@ -305,6 +321,85 @@ class TeamRead(BaseModel):
     description: str
     keywords: list[str]
     active: bool
+    department_id: UUID | None = None
+
+
+# --------------------------------------------------------------------------- #
+# departments
+# --------------------------------------------------------------------------- #
+class DepartmentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    parent_id: UUID | None = None
+    description: str = Field(default="", max_length=500)
+    active: bool = True
+
+
+class DepartmentUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    parent_id: UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+    active: bool | None = None
+
+
+class DepartmentCounts(BaseModel):
+    """What blocks a delete. All zeros means the department can go."""
+
+    children: int = 0
+    teams: int = 0
+    tickets: int = 0
+    documents: int = 0
+    members: int = 0
+
+
+class DepartmentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    org_id: UUID
+    parent_id: UUID | None
+    name: str
+    slug: str
+    description: str
+    active: bool
+    created_at: datetime
+    counts: DepartmentCounts = Field(default_factory=DepartmentCounts)
+
+
+class DepartmentNode(DepartmentRead):
+    children: list[DepartmentNode] = Field(default_factory=list)
+
+
+class DepartmentMember(BaseModel):
+    user_id: UUID
+    is_lead: bool = False
+
+
+class DepartmentMemberRead(DepartmentMember):
+    name: str = ""
+    email: str = ""
+    role: UserRole
+
+
+class DepartmentMembersUpdate(BaseModel):
+    """Replace the whole membership set. Leads must also be members."""
+
+    members: list[DepartmentMember] = Field(default_factory=list, max_length=500)
+
+
+# --------------------------------------------------------------------------- #
+# audit
+# --------------------------------------------------------------------------- #
+class AuditLogRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    actor_id: UUID | None
+    action: str
+    entity: str
+    entity_id: UUID | None
+    before: dict[str, object] | None
+    after: dict[str, object] | None
+    created_at: datetime
 
 
 # --------------------------------------------------------------------------- #

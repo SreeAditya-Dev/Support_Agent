@@ -34,6 +34,7 @@ from app.providers.registry import get_decision_provider, get_generation_provide
 from app.repositories import model_calls as mc_repo
 from app.repositories import suggestions as suggestions_repo
 from app.services.pii import Record, redact_pii
+from app.services.policy import RetrievalScope
 from app.services.retrieval import RetrievedChunk, search
 
 logger = logging.getLogger(__name__)
@@ -153,6 +154,7 @@ async def suggest(
     recent_messages: list[TicketMessage],
     org_id: UUID,
     on_stage: StageCallback | None = None,
+    scope: RetrievalScope | None = None,
 ) -> Suggestion:
     """Run the full RAG pipeline and persist a Suggestion row.
 
@@ -171,6 +173,11 @@ async def suggest(
         Optional progress sink, awaited at each real pipeline boundary. The SSE
         endpoint uses it to emit events as work actually happens rather than on
         a fixed schedule.
+    scope:
+        The caller's knowledge boundary. The retrieved chunks are already filtered
+        to it, and `validate_citations` only accepts refs that resolve to a
+        retrieved chunk — so a citation can never point outside the scope. That is
+        the plan §4.4 citation re-check; it needs no second query.
 
     Returns
     -------
@@ -206,6 +213,7 @@ async def suggest(
         query=query,
         top_k=settings.retrieval_top_k,
         ticket_id=ticket.id,
+        scope=scope,
     )
 
     if not chunks:
@@ -422,6 +430,7 @@ async def _safe_suggest(
     recent_messages: list[TicketMessage],
     org_id: UUID,
     on_stage: StageCallback | None = None,
+    scope: RetrievalScope | None = None,
 ) -> Suggestion:
     """Wrapper that escalates on unexpected exceptions (never 500s the endpoint).
 
@@ -440,6 +449,7 @@ async def _safe_suggest(
             recent_messages=recent_messages,
             org_id=org_id,
             on_stage=on_stage,
+            scope=scope,
         )
     except Exception as exc:
         logger.exception(

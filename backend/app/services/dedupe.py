@@ -39,6 +39,7 @@ from app.providers.base import DecisionAnswer, DecisionQuestion
 from app.providers.registry import get_decision_provider, get_embedding_provider
 from app.repositories import model_calls as mc_repo
 from app.services.pii import redact_pii
+from app.services.policy import TicketScope
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,29 @@ class _Candidate:
     assignee_id: UUID | None
 
 
+def _scope_clause(scope: TicketScope | None) -> tuple[str, dict[str, object]]:
+    """SQL fragment for the ticket-visibility rule, or ``("", {})`` when unrestricted.
+
+    Mirrors `policy.can_view_ticket` in raw SQL, because this query bypasses the ORM
+    (pgvector ordering). Placeholders are numbered, matching the `status IN (...)`
+    pattern above, so asyncpg never has to infer a list type.
+    """
+    if scope is None or scope.all_departments:
+        return "", {}
+    department_ids = sorted(str(department_id) for department_id in scope.department_ids)
+    params: dict[str, object] = {
+        f"d{i}": department_id for i, department_id in enumerate(department_ids)
+    }
+    visible = ["department_id IS NULL"]
+    if department_ids:
+        placeholders = ", ".join(f":d{i}" for i in range(len(department_ids)))
+        visible.append(f"department_id IN ({placeholders})")
+    if scope.viewer_id is not None:
+        visible.append("assignee_id = :viewer_id")
+        params["viewer_id"] = scope.viewer_id
+    return f"AND ({' OR '.join(visible)})", params
+
+
 async def _cosine_candidates(
     session: AsyncSession,
     *,
@@ -140,13 +164,20 @@ async def _cosine_candidates(
     query_vec: list[float],
     statuses: tuple[str, ...],
     limit: int,
+    scope: TicketScope | None = None,
 ) -> list[_Candidate]:
-    """Return tickets ordered by cosine similarity (pgvector <=> operator)."""
+    """Return tickets ordered by cosine similarity (pgvector <=> operator).
+
+    `scope` is applied in the `WHERE` clause — before the `LIMIT` and therefore
+    before the verification Decision call — so an out-of-department ticket is
+    never offered as a duplicate (plan §4.4).
+    """
     if not statuses:
         return []
 
     vec_literal = "[" + ",".join(str(v) for v in query_vec) + "]"
     status_placeholders = ", ".join(f":s{i}" for i in range(len(statuses)))
+    scope_sql, scope_params = _scope_clause(scope)
 
     sql = text(
         f"""
@@ -163,6 +194,7 @@ async def _cosine_candidates(
             AND id != :source_id
             AND embedding IS NOT NULL
             AND status IN ({status_placeholders})
+            {scope_sql}
         ORDER BY embedding <=> CAST(:qvec AS vector)
         LIMIT :lim
         """
@@ -173,6 +205,7 @@ async def _cosine_candidates(
         "org_id": org_id,
         "source_id": source_ticket_id,
         "lim": limit,
+        **scope_params,
     }
     for i, s in enumerate(statuses):
         params[f"s{i}"] = s
@@ -364,6 +397,7 @@ async def related_tickets(
     statuses: tuple[str, ...] = ("open", "resolved"),
     limit: int = 5,
     verify: bool = True,
+    scope: TicketScope | None = None,
 ) -> list[RelatedTicket]:
     """Find related/duplicate tickets for one source ticket.
 
@@ -406,6 +440,7 @@ async def related_tickets(
         query_vec=passage_vec,
         statuses=statuses,
         limit=over_fetch,
+        scope=scope,
     )
 
     # 3. Filter by threshold and dedupe by id.

@@ -17,10 +17,11 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models import KbChunk, KbDocument
+from app.services.policy import RetrievalScope
 
 
 def utcnow() -> datetime:
@@ -42,6 +43,10 @@ async def create_document(
     locale: str = "en",
     status: str = "ready",
     content_hash: str | None = None,
+    department_id: UUID | None = None,
+    classification: str = "internal",
+    embedding_model: str | None = None,
+    embedding_dimensions: int | None = None,
 ) -> KbDocument:
     document = KbDocument(
         org_id=org_id,
@@ -53,6 +58,10 @@ async def create_document(
         locale=locale,
         status=status,
         content_hash=content_hash,
+        department_id=department_id,
+        classification=classification,
+        embedding_model=embedding_model,
+        embedding_dimensions=embedding_dimensions,
     )
     session.add(document)
     await session.flush()
@@ -85,9 +94,14 @@ async def list_documents(
     *,
     org_id: UUID,
     status: str | None = None,
+    scope: RetrievalScope | None = None,
     limit: int = 100,
 ) -> list[tuple[KbDocument, int]]:
-    """Returns `(document, chunk_count)` — one round trip via a grouped subquery."""
+    """Returns `(document, chunk_count)` — one round trip via a grouped subquery.
+
+    `scope` applies the same read predicates as retrieval, so a scoped agent never
+    sees a document they could not quote.
+    """
     counts = (
         select(KbChunk.document_id, func.count().label("chunk_count"))
         .where(KbChunk.org_id == org_id)
@@ -97,7 +111,10 @@ async def list_documents(
     statement = (
         select(KbDocument, func.coalesce(counts.c.chunk_count, 0))
         .outerjoin(counts, counts.c.document_id == KbDocument.id)
-        .where(KbDocument.org_id == org_id)
+        .where(
+            KbDocument.org_id == org_id,
+            *(scope_filters(scope) if scope is not None else ()),
+        )
         .order_by(KbDocument.updated_at.desc())
         .limit(limit)
     )
@@ -188,12 +205,38 @@ async def delete_chunks(
 # --------------------------------------------------------------------------- #
 # retrieval candidates
 # --------------------------------------------------------------------------- #
+def scope_filters(scope: RetrievalScope) -> list[ColumnElement[bool]]:
+    """SQL mirror of `policy.can_read_document` (plan §4.4).
+
+    Applied inside the candidate queries, **before** `LIMIT 30`, so a restricted or
+    other-department chunk never consumes a candidate slot and never enters RRF. A
+    post-ranking Python filter would silently degrade recall and still leak through
+    the fused ordering.
+
+    `department_id IS NULL` is org-wide and stays visible to everyone — the backfill
+    left every pre-existing document NULL, and hiding those would be the regression
+    this phase must not cause.
+    """
+    filters: list[ColumnElement[bool]] = []
+    if not scope.allow_restricted:
+        filters.append(KbDocument.classification != "restricted")
+    if not scope.all_departments:
+        filters.append(
+            or_(
+                KbDocument.department_id.is_(None),
+                KbDocument.department_id.in_(sorted(scope.department_ids)),
+            )
+        )
+    return filters
+
+
 def _document_filters(
     *,
     org_id: UUID,
     product: str | None,
     version: str | None,
     locale: str | None,
+    scope: RetrievalScope | None = None,
 ) -> list[ColumnElement[bool]]:
     """Filters applied *before* ranking — never after, so nothing leaks."""
     filters: list[ColumnElement[bool]] = [
@@ -207,6 +250,8 @@ def _document_filters(
         filters.append(KbDocument.version == version)
     if locale is not None:
         filters.append(KbDocument.locale == locale)
+    if scope is not None:
+        filters.extend(scope_filters(scope))
     return filters
 
 
@@ -219,6 +264,7 @@ async def vector_candidates(
     product: str | None = None,
     version: str | None = None,
     locale: str | None = None,
+    scope: RetrievalScope | None = None,
 ) -> list[tuple[UUID, float]]:
     """Top-`limit` chunks by cosine similarity: `(chunk_id, similarity)`.
 
@@ -230,7 +276,7 @@ async def vector_candidates(
         select(KbChunk.id, (1 - distance).label("score"))
         .join(KbDocument, KbDocument.id == KbChunk.document_id)
         .where(KbChunk.embedding.is_not(None), *_document_filters(
-            org_id=org_id, product=product, version=version, locale=locale
+            org_id=org_id, product=product, version=version, locale=locale, scope=scope
         ))
         .order_by(distance)
         .limit(limit)
@@ -247,6 +293,7 @@ async def text_candidates(
     product: str | None = None,
     version: str | None = None,
     locale: str | None = None,
+    scope: RetrievalScope | None = None,
 ) -> list[tuple[UUID, float]]:
     """Top-`limit` chunks by full-text rank using the generated `tsv` column.
 
@@ -261,7 +308,7 @@ async def text_candidates(
         select(KbChunk.id, rank.label("score"))
         .join(KbDocument, KbDocument.id == KbChunk.document_id)
         .where(KbChunk.tsv.op("@@")(query), *_document_filters(
-            org_id=org_id, product=product, version=version, locale=locale
+            org_id=org_id, product=product, version=version, locale=locale, scope=scope
         ))
         .order_by(rank.desc())
         .limit(limit)
@@ -270,9 +317,17 @@ async def text_candidates(
 
 
 async def chunks_by_ids(
-    session: AsyncSession, *, org_id: UUID, chunk_ids: Sequence[UUID]
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    chunk_ids: Sequence[UUID],
+    scope: RetrievalScope | None = None,
 ) -> dict[UUID, tuple[KbChunk, KbDocument]]:
-    """Hydrate chunk + parent document for the fused result ids (org-scoped)."""
+    """Hydrate chunk + parent document for the fused result ids (org-scoped).
+
+    Re-applies the same scope predicates as the candidates: a fused id must not
+    hydrate a document the caller could not have retrieved in the first place.
+    """
     if not chunk_ids:
         return {}
 
@@ -284,6 +339,7 @@ async def chunks_by_ids(
             KbDocument.org_id == org_id,
             KbDocument.status == "ready",
             KbChunk.id.in_(list(chunk_ids)),
+            *(scope_filters(scope) if scope is not None else ()),
         )
     )
     return {

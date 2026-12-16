@@ -14,7 +14,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser, DbSession
+from app.api.deps import CurrentUser, DbSession, TicketScopeDep
+from app.api.v1.visibility import requester_scope, visible_ticket
 from app.core.config import get_settings
 from app.domain.models import Ticket as TicketModel
 from app.domain.models import User
@@ -131,23 +132,6 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
     )
 
 
-async def _visible_ticket(db: AsyncSession, user: User, ticket_id: UUID) -> TicketModel:
-    """Fetch a ticket the caller is allowed to see, or 404.
-
-    404 (not 403) for another tenant's ticket on purpose: a 403 would confirm
-    that the UUID exists.
-    """
-    ticket = await tickets_repo.get_ticket(
-        db,
-        org_id=user.org_id,
-        ticket_id=ticket_id,
-        requester_id=user.id if user.role == REQUESTER else None,
-    )
-    if ticket is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    return ticket
-
-
 # --------------------------------------------------------------------------- #
 # CRUD
 # --------------------------------------------------------------------------- #
@@ -185,28 +169,33 @@ async def create_ticket(
 async def list_tickets(
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
     status: TicketStatus | None = None,
     team_id: UUID | None = None,
     assignee_id: UUID | None = None,
     needs_review: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[Ticket]:
+    requester_id, department_scope = requester_scope(user, scope)
     rows = await tickets_repo.list_tickets(
         db,
         org_id=user.org_id,
-        requester_id=user.id if user.role == REQUESTER else None,
+        requester_id=requester_id,
         status=status.value if status is not None else None,
         team_id=team_id,
         assignee_id=assignee_id,
         needs_review=needs_review,
+        scope=department_scope,
         limit=limit,
     )
     return [_ticket_read(ticket, team_name, confidence) for ticket, team_name, confidence in rows]
 
 
 @router.get("/tickets/{ticket_id}", response_model=TicketDetail)
-async def get_ticket(ticket_id: UUID, user: CurrentUser, db: DbSession) -> TicketDetail:
-    ticket = await _visible_ticket(db, user, ticket_id)
+async def get_ticket(
+    ticket_id: UUID, user: CurrentUser, db: DbSession, scope: TicketScopeDep
+) -> TicketDetail:
+    ticket = await visible_ticket(db, user, ticket_id, scope)
     return await _detail(db, user, ticket)
 
 
@@ -216,8 +205,9 @@ async def update_ticket(
     payload: TicketPatch,
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
 ) -> TicketDetail:
-    ticket = await _visible_ticket(db, user, ticket_id)
+    ticket = await visible_ticket(db, user, ticket_id, scope)
 
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
@@ -273,6 +263,7 @@ async def add_message(
     payload: MessageCreate,
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
 ) -> MessageRead:
     if payload.is_internal and not can_write_internal_note(user.role):
         raise HTTPException(
@@ -280,7 +271,7 @@ async def add_message(
             detail="Only agents and owners can write internal notes",
         )
 
-    ticket = await _visible_ticket(db, user, ticket_id)
+    ticket = await visible_ticket(db, user, ticket_id, scope)
     message = await tickets_repo.create_message(
         db,
         org_id=user.org_id,
@@ -303,15 +294,14 @@ async def route_existing_ticket(
     ticket_id: UUID,
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
 ) -> RouteResponse:
     if not can_route(user.role):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Only agents and owners can route"
         )
 
-    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
-    if ticket is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    ticket = await visible_ticket(db, user, ticket_id, scope)
 
     # Build org taxonomy from the DB; fall back to defaults when the org has no teams.
     org_teams_list = await teams_repo.list_teams(db, org_id=user.org_id, include_inactive=False)
@@ -405,6 +395,7 @@ async def get_related_tickets(
     ticket_id: UUID,
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
     limit: int = Query(default=5, ge=1, le=20),
     status_filter: str = Query(default="all", alias="status"),
 ) -> list[RelatedTicket]:
@@ -412,6 +403,8 @@ async def get_related_tickets(
 
     Requires owner or agent role; requesters receive 403.
     Cross-org tickets return 404 (never 403 -- avoids UUID enumeration).
+    Candidate tickets are narrowed to the caller's departments, so a duplicate
+    outside their scope is never revealed (plan §4.4).
 
     ``status=all`` searches both open and resolved tickets.
     ``status=open`` restricts to open tickets only.
@@ -423,9 +416,7 @@ async def get_related_tickets(
             detail="Only agents and owners can view related tickets",
         )
 
-    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
-    if ticket is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    ticket = await visible_ticket(db, user, ticket_id, scope)
 
     if status_filter == "open":
         statuses: tuple[str, ...] = ("open", "new", "pending")
@@ -440,6 +431,7 @@ async def get_related_tickets(
         ticket=ticket,
         statuses=statuses,
         limit=limit,
+        scope=scope,
     )
 
 
@@ -519,6 +511,7 @@ async def escalate_ticket(
     payload: EscalateRequest,
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
 ) -> EscalateResponse:
     """Escalate a ticket to a human agent.
 
@@ -536,9 +529,7 @@ async def escalate_ticket(
             detail="Only agents and owners can escalate tickets",
         )
 
-    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
-    if ticket is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    ticket = await visible_ticket(db, user, ticket_id, scope)
 
     # Look up the latest suggestion for context in the summary.
     suggestion_rows = await suggestions_repo.list_for_ticket(
@@ -618,6 +609,7 @@ async def get_ticket_escalation(
     ticket_id: UUID,
     user: CurrentUser,
     db: DbSession,
+    scope: TicketScopeDep,
 ) -> EscalationRead:
     """Latest escalation row for a ticket (owner/agent only).
 
@@ -631,9 +623,7 @@ async def get_ticket_escalation(
             detail="Only agents and owners can view escalations",
         )
 
-    ticket = await tickets_repo.get_ticket(db, org_id=user.org_id, ticket_id=ticket_id)
-    if ticket is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    ticket = await visible_ticket(db, user, ticket_id, scope)
 
     escalation = await escalations_repo.get_latest_escalation(
         db, org_id=user.org_id, ticket_id=ticket.id

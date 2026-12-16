@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.providers.registry import get_embedding_provider
 from app.repositories import kb as kb_repo
+from app.services.policy import RetrievalScope
 
 # Candidate pool per retriever, before fusion (PLAN §6.2: vector top 30 + FTS top 30).
 CANDIDATE_LIMIT = 30
@@ -139,11 +140,16 @@ async def search(
     locale: str | None = None,
     max_per_document: int = DEFAULT_MAX_PER_DOCUMENT,
     ticket_id: UUID | None = None,
+    scope: RetrievalScope | None = None,
 ) -> list[RetrievedChunk]:
     """Hybrid search for one tenant. Returns at most `top_k` chunks.
 
     When ``ticket_id`` is provided the embedding call is recorded in
     model_calls for cost tracking (Week 5 cost ledger gap closure).
+
+    ``scope`` is the caller's knowledge boundary. It is forwarded to every query —
+    candidates *and* hydration — so an out-of-scope chunk can neither rank nor be
+    re-read by id (plan §4.4).
     """
     text = query.strip()
     if not text:
@@ -180,6 +186,7 @@ async def search(
         product=product,
         version=version,
         locale=locale,
+        scope=scope,
     )
 
     text_hits: list[tuple[UUID, float]] = []
@@ -193,6 +200,7 @@ async def search(
             product=product,
             version=version,
             locale=locale,
+            scope=scope,
         )
 
     vector_scores = dict(vector_hits)
@@ -207,7 +215,9 @@ async def search(
     # Cap per document *before* hydrating so we never fetch rows we drop.
     # Hydration is one query and is org-scoped again (defence in depth).
     fused_ids = [chunk_id for chunk_id, _ in fused]
-    hydrated = await kb_repo.chunks_by_ids(session, org_id=org_id, chunk_ids=fused_ids)
+    hydrated = await kb_repo.chunks_by_ids(
+        session, org_id=org_id, chunk_ids=fused_ids, scope=scope
+    )
     document_ids = {chunk_id: chunk.document_id for chunk_id, (chunk, _) in hydrated.items()}
 
     fused = apply_document_cap(
