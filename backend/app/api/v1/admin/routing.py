@@ -1,43 +1,23 @@
-"""Owner/admin surface: people, the team taxonomy, and the audit log.
+"""Routing taxonomy admin: teams CRUD (`/admin/teams`).
 
-`POST /admin/users` and `GET /admin/users` exist beyond PLAN §8 so an owner can
-staff a tenant without direct SQL (the PLAN lists `/admin/teams` and
-`/admin/models` only). Every route is capability-gated (`admin:users`,
-`admin:routing`, `admin:audit`, all implied by `admin:org`) and org-scoped, and
-every mutation writes one `audit_log` row — the log is the only way to answer
-"who changed this" after the fact.
+Moved from the former single `admin.py` module (plan §9). Behaviour is unchanged.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 
-from app.api.deps import DbSession, require_capability, subject_org_id
-from app.domain.schemas import (
-    AdminUserCreate,
-    AuditLogRead,
-    TeamCreate,
-    TeamRead,
-    TeamUpdate,
-    UserListResponse,
-    UserRead,
-)
+from app.api.deps import DbSession, subject_org_id
+from app.api.v1.admin.deps import RoutingAdmin
+from app.domain.schemas import TeamCreate, TeamRead, TeamUpdate
 from app.repositories import audit as audit_repo
 from app.repositories import departments as departments_repo
 from app.repositories import teams as teams_repo
-from app.repositories import users as users_repo
-from app.services import policy
-from app.services.accounts import provision_user
 
-router = APIRouter(prefix="/admin", tags=["admin"])
-
-UserAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_USERS))]
-RoutingAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_ROUTING))]
-AuditReader = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_AUDIT))]
+router = APIRouter(prefix="/teams", tags=["admin"])
 
 
 async def _require_team_department(
@@ -55,65 +35,7 @@ async def _require_team_department(
         )
 
 
-# --------------------------------------------------------------------------- #
-# users
-# --------------------------------------------------------------------------- #
-@router.get("/users", response_model=UserListResponse)
-async def list_users(
-    subject: UserAdmin,
-    db: DbSession,
-    limit: int = Query(default=100, ge=1, le=500),
-) -> UserListResponse:
-    users = await users_repo.list_users(
-        db, org_id=subject_org_id(subject), limit=limit
-    )
-    return UserListResponse(items=[UserRead.model_validate(u) for u in users])
-
-
-@router.post("/users", response_model=UserRead, status_code=status.HTTP_201_CREATED)
-async def create_user(
-    payload: AdminUserCreate,
-    subject: UserAdmin,
-    db: DbSession,
-) -> UserRead:
-    org_id = subject_org_id(subject)
-    email = str(payload.email)
-    if await users_repo.get_user_by_email(db, org_id=org_id, email=email) is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A user with this email already exists in the organization",
-        )
-    try:
-        created = await provision_user(
-            db,
-            org_id=org_id,
-            email=email,
-            password=payload.password,
-            name=payload.name,
-            role=payload.role.value,
-        )
-    except IntegrityError as exc:  # concurrent insert of the same email
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A user with this email already exists in the organization",
-        ) from exc
-    await audit_repo.record(
-        db,
-        org_id=org_id,
-        actor_id=subject.user_id,
-        action=audit_repo.USER_CREATED,
-        entity="user",
-        entity_id=created.id,
-        # Never the password: the audit row is history, not a credential store.
-        after={"email": created.email, "name": created.name, "role": created.role},
-    )
-    return UserRead.model_validate(created)
-
-
-# --------------------------------------------------------------------------- #
-# teams
-# --------------------------------------------------------------------------- #
-@router.get("/teams", response_model=list[TeamRead])
+@router.get("", response_model=list[TeamRead])
 async def list_teams(
     subject: RoutingAdmin,
     db: DbSession,
@@ -125,7 +47,7 @@ async def list_teams(
     return [TeamRead.model_validate(team) for team in teams]
 
 
-@router.post("/teams", response_model=TeamRead, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=TeamRead, status_code=status.HTTP_201_CREATED)
 async def create_team(
     payload: TeamCreate,
     subject: RoutingAdmin,
@@ -174,7 +96,7 @@ async def create_team(
     return TeamRead.model_validate(team)
 
 
-@router.patch("/teams/{team_id}", response_model=TeamRead)
+@router.patch("/{team_id}", response_model=TeamRead)
 async def update_team(
     team_id: UUID,
     payload: TeamUpdate,
@@ -247,24 +169,3 @@ async def update_team(
         )
     await db.flush()
     return TeamRead.model_validate(team)
-
-
-# --------------------------------------------------------------------------- #
-# audit
-# --------------------------------------------------------------------------- #
-@router.get("/audit", response_model=list[AuditLogRead])
-async def list_audit_entries(
-    subject: AuditReader,
-    db: DbSession,
-    action: str | None = None,
-    entity: str | None = None,
-    limit: int = Query(default=50, ge=1, le=500),
-) -> list[AuditLogRead]:
-    entries = await audit_repo.list_entries(
-        db,
-        org_id=subject_org_id(subject),
-        action=action,
-        entity=entity,
-        limit=limit,
-    )
-    return [AuditLogRead.model_validate(entry) for entry in entries]
