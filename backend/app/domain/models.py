@@ -96,6 +96,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(
         Text, nullable=False, default="requester", server_default=text("'requester'")
     )
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )
@@ -490,6 +493,11 @@ class Suggestion(Base):
     accepted_by: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Actor who requested generation (daily cap accounting, plan §7). Historical
+    # rows are NULL because they cannot be attributed.
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )
@@ -578,6 +586,117 @@ class Escalation(Base):
     sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class RolePreset(Base):
+    """Stored capability preset for one role in one organization.
+
+    Seeded at org creation and backfilled by migration 0009. The ``owner`` row is
+    written once and never updated; ``admin:org`` cannot be added to non-owner
+    roles. Validation against ``app.services.policy.CAPABILITIES`` happens in the
+    service layer (SQL CHECK cannot see Python constants).
+    """
+
+    __tablename__ = "role_presets"
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    role: Mapped[str] = mapped_column(Text, primary_key=True)
+    capabilities: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class UserPermissionOverride(Base):
+    """Per-user capability grant/deny layered on top of the role preset.
+
+    Deny always wins in ``policy.resolve_capabilities``. ``admin:org`` is never
+    grantable here and cannot be denied; the service rejects both before write.
+    """
+
+    __tablename__ = "user_permission_overrides"
+    __table_args__ = (UniqueConstraint("user_id", "capability"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    capability: Mapped[str] = mapped_column(Text, nullable=False)
+    effect: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class AgentProfile(Base):
+    """Per-user scope and guard profile edited from People → profile Sheet.
+
+    Absence of a row preserves the Phase-1 bridge in ``policy.subject_for_user``
+    (owner org-wide; unscoped internal user org-wide; else membership).
+    Thresholds are guards, not capabilities (plan §7).
+    """
+
+    __tablename__ = "agent_profiles"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    all_departments: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    knowledge_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, default="departments", server_default=text("'departments'")
+    )
+    knowledge_department_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PgUUID(as_uuid=True)),
+        nullable=False,
+        default=list,
+        server_default=text("'{}'"),
+    )
+    suggestion_accept_threshold: Mapped[Decimal] = mapped_column(
+        Numeric(4, 3), nullable=False, default=Decimal("0.850"), server_default=text("0.850")
+    )
+    max_daily_suggestions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    notes: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
 

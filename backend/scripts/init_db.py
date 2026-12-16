@@ -12,6 +12,7 @@ usable (and provably pgvector-capable) before that migration chain is written.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -21,6 +22,15 @@ from sqlalchemy import text  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.db import get_engine, is_pooled_endpoint, normalize_url  # noqa: E402
+from app.services import policy  # noqa: E402
+
+_DEFAULT_PRESETS = {
+    role: sorted(policy.ROLE_PRESETS[role]) for role in ("owner", "agent", "requester")
+}
+_PRESET_ROWS = ",\n".join(
+    f"    ('{role}', '{json.dumps(caps)}'::jsonb)"
+    for role, caps in _DEFAULT_PRESETS.items()
+)
 
 EXTENSION_STATEMENTS = [
     "CREATE EXTENSION IF NOT EXISTS vector",
@@ -239,6 +249,47 @@ SCHEMA_STATEMENTS = [
         created_at timestamptz NOT NULL DEFAULT now()
     )
     """,
+    # ------------------------------------------------------- access model (0009)
+    """
+    CREATE TABLE IF NOT EXISTS role_presets (
+        org_id       uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        role         text NOT NULL CHECK (role IN ('owner', 'agent', 'requester')),
+        capabilities jsonb NOT NULL,
+        updated_at   timestamptz NOT NULL DEFAULT now(),
+        updated_by   uuid REFERENCES users (id) ON DELETE SET NULL,
+        PRIMARY KEY (org_id, role)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_permission_overrides (
+        id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        org_id     uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        capability text NOT NULL,
+        effect     text NOT NULL CHECK (effect IN ('grant', 'deny')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        created_by uuid REFERENCES users (id) ON DELETE SET NULL,
+        UNIQUE (user_id, capability)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS agent_profiles (
+        user_id                     uuid PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+        org_id                      uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+        all_departments             boolean NOT NULL DEFAULT false,
+        knowledge_mode              text NOT NULL DEFAULT 'departments'
+            CHECK (knowledge_mode IN ('all', 'departments')),
+        knowledge_department_ids    uuid[] NOT NULL DEFAULT '{}',
+        suggestion_accept_threshold numeric(4, 3) NOT NULL DEFAULT 0.850,
+        max_daily_suggestions       integer NULL,
+        notes                       text NOT NULL DEFAULT '',
+        updated_at                  timestamptz NOT NULL DEFAULT now(),
+        updated_by                  uuid REFERENCES users (id) ON DELETE SET NULL
+    )
+    """,
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true",
+    "ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS requested_by uuid NULL "
+    "REFERENCES users (id) ON DELETE SET NULL",
     # Scope + embedding provenance columns. ADD COLUMN IF NOT EXISTS so this works on
     # an existing database as well as a fresh one (mirrors migration 0008).
     "ALTER TABLE teams ADD COLUMN IF NOT EXISTS department_id uuid "
@@ -299,6 +350,9 @@ SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS teams_org_department ON teams (org_id, department_id)",
     "CREATE INDEX IF NOT EXISTS audit_log_org_created ON audit_log (org_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS audit_log_org_action ON audit_log (org_id, action)",
+    # access model (0009)
+    "CREATE INDEX IF NOT EXISTS suggestions_org_requested_by_created "
+    "ON suggestions (org_id, requested_by, created_at DESC)",
     # One `General` department per org so new teams have a default home. Existing
     # tickets/documents stay NULL (org-wide) rather than being guessed into it.
     """
@@ -306,6 +360,16 @@ SCHEMA_STATEMENTS = [
     SELECT o.id, 'General', 'general'
     FROM organizations o
     WHERE NOT EXISTS (SELECT 1 FROM departments d WHERE d.org_id = o.id)
+    """,
+    # Default role presets for any org that predates migration 0009.
+    f"""
+    INSERT INTO role_presets (org_id, role, capabilities)
+    SELECT o.id, v.role, v.capabilities
+    FROM organizations o
+    CROSS JOIN (VALUES
+{_PRESET_ROWS}
+    ) AS v(role, capabilities)
+    ON CONFLICT (org_id, role) DO NOTHING
     """,
     # retrieval: HNSW for vectors, GIN for full-text
     """
@@ -338,6 +402,9 @@ EXPECTED_TABLES = [
     "departments",
     "user_departments",
     "audit_log",
+    "role_presets",
+    "user_permission_overrides",
+    "agent_profiles",
 ]
 
 

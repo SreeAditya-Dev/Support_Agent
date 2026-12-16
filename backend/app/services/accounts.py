@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
 from app.domain.models import Organization, User
+from app.repositories import access as access_repo
 from app.repositories import departments as departments_repo
 from app.repositories import teams as teams_repo
 from app.repositories import users as users_repo
@@ -84,6 +85,7 @@ async def create_org_with_owner(
         name=name.strip() or email.split("@")[0],
         role=OWNER,
     )
+    await access_repo.seed_role_presets(session, org_id=org.id, updated_by=owner.id)
     await seed_general_department(session, org_id=org.id)
     await seed_default_teams(session, org_id=org.id)
     # seed_default_teams ran after General existed, so create_team resolved the

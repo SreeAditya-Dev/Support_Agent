@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -242,6 +242,7 @@ class UserRead(BaseModel):
     name: str
     locale: str
     role: UserRole
+    active: bool = True
     created_at: datetime
 
 
@@ -291,6 +292,117 @@ class AdminUserCreate(BaseModel):
 
 class UserListResponse(BaseModel):
     items: list[UserRead]
+
+
+# --------------------------------------------------------------------------- #
+# access model (Phase 2)
+# --------------------------------------------------------------------------- #
+class AdminUserDepartment(BaseModel):
+    id: UUID
+    name: str
+    is_lead: bool = False
+
+
+class AdminUserProfileSummary(BaseModel):
+    """Effective scope summary rendered in the People table."""
+
+    all_departments: bool
+    knowledge_mode: Literal["all", "departments"]
+    suggestion_accept_threshold: float = 0.85
+    max_daily_suggestions: int | None = None
+
+
+class AdminUserRead(UserRead):
+    departments: list[AdminUserDepartment] = Field(default_factory=list)
+    profile: AdminUserProfileSummary
+
+
+class AdminUserListResponse(BaseModel):
+    items: list[AdminUserRead]
+
+
+class AdminUserUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    role: UserRole | None = None
+    active: bool | None = None
+
+
+class AgentProfileDepartment(BaseModel):
+    id: UUID
+    name: str
+    is_lead: bool = False
+
+
+class AgentProfileRead(BaseModel):
+    """Merged view for `GET /admin/users/{id}/profile` (plan §7)."""
+
+    user_id: UUID
+    org_id: UUID
+    email: str
+    name: str
+    role: UserRole
+    active: bool
+    departments: list[AgentProfileDepartment] = Field(default_factory=list)
+    all_departments: bool
+    knowledge_mode: Literal["all", "departments"]
+    knowledge_department_ids: list[UUID] = Field(default_factory=list)
+    overrides: dict[str, str] = Field(default_factory=dict)
+    suggestion_accept_threshold: float = 0.85
+    max_daily_suggestions: int | None = None
+    notes: str = ""
+    # Capabilities the role grants before this user's overrides (Controls tab
+    # shows the inherited value beside each tri-state control).
+    role_capabilities: list[str] = Field(default_factory=list)
+
+
+class AgentProfileDepartmentInput(BaseModel):
+    department_id: UUID
+    is_lead: bool = False
+
+
+class AgentProfileUpdate(BaseModel):
+    """Whole-profile write for `PUT /admin/users/{id}/profile`."""
+
+    role: UserRole | None = None
+    departments: list[AgentProfileDepartmentInput] = Field(
+        default_factory=list, max_length=500
+    )
+    all_departments: bool = False
+    knowledge_mode: Literal["all", "departments"] = "departments"
+    knowledge_department_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    overrides: dict[str, Literal["grant", "deny"]] = Field(default_factory=dict)
+    suggestion_accept_threshold: float = Field(default=0.85, ge=0, le=1)
+    max_daily_suggestions: int | None = Field(default=None, ge=1, le=100_000)
+    notes: str = Field(default="", max_length=2000)
+
+
+class UserPreviewResponse(BaseModel):
+    tickets_visible: int
+    documents_visible: int
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class CapabilityRead(BaseModel):
+    key: str
+    label: str
+    group: str
+
+
+class RolePresetRead(BaseModel):
+    role: str
+    capabilities: list[str] = Field(default_factory=list)
+    updated_at: datetime | None = None
+    updated_by: UUID | None = None
+
+
+class RolesResponse(BaseModel):
+    presets: list[RolePresetRead] = Field(default_factory=list)
+    defaults: dict[str, list[str]] = Field(default_factory=dict)
+    catalog: list[CapabilityRead] = Field(default_factory=list)
+
+
+class RolePresetUpdate(BaseModel):
+    capabilities: list[str] = Field(default_factory=list, max_length=100)
 
 
 # --------------------------------------------------------------------------- #

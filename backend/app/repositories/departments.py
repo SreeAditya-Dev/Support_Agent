@@ -309,3 +309,57 @@ async def replace_members(
     )
     await session.flush()
     return len(members)
+
+
+async def replace_user_departments(
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    user_id: UUID,
+    assignments: Iterable[tuple[UUID, bool]],
+) -> int:
+    """Replace one user's whole membership set (People → Profile tab save)."""
+    rows = list(dict.fromkeys(assignments))
+    await session.execute(
+        delete(UserDepartment).where(
+            UserDepartment.org_id == org_id,
+            UserDepartment.user_id == user_id,
+        )
+    )
+    session.add_all(
+        [
+            UserDepartment(
+                org_id=org_id,
+                user_id=user_id,
+                department_id=department_id,
+                is_lead=bool(is_lead),
+            )
+            for department_id, is_lead in rows
+        ]
+    )
+    await session.flush()
+    return len(rows)
+
+
+async def memberships_with_departments(
+    session: AsyncSession,
+    *,
+    org_id: UUID,
+    user_ids: Sequence[UUID] | None = None,
+) -> list[tuple[UserDepartment, Department]]:
+    """All memberships (optionally for a subset of users) joined to their names."""
+    statement = (
+        select(UserDepartment, Department)
+        .join(Department, Department.id == UserDepartment.department_id)
+        .where(
+            UserDepartment.org_id == org_id,
+            Department.org_id == org_id,
+        )
+        .order_by(Department.name)
+    )
+    if user_ids is not None:
+        if not user_ids:
+            return []
+        statement = statement.where(UserDepartment.user_id.in_(list(user_ids)))
+    rows = await session.execute(statement)
+    return [(membership, department) for membership, department in rows.all()]

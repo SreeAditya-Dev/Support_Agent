@@ -133,6 +133,10 @@ async def login(
     user, org = candidates[0]
     if not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_INVALID_CREDENTIALS)
+    if not user.active:
+        # Verify the password first so a deactivated account cannot be used to
+        # probe which emails exist; the error stays the generic one.
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_INVALID_CREDENTIALS)
 
     _issue_session(response, user=user)
     return await _me_payload(db, user, org)

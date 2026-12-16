@@ -21,6 +21,7 @@ from app.core.config import get_settings
 from app.core.db import get_sessionmaker, scope_to_org
 from app.core.security import TokenError, decode_access_token
 from app.domain.models import User
+from app.repositories import access as access_repo
 from app.repositories import departments as departments_repo
 from app.repositories.users import get_user
 from app.services import policy
@@ -74,7 +75,7 @@ async def get_current_user(request: Request, db: DbSession) -> User:
     # immediately, and so `org_id` always comes from the database, never a token
     # claim alone.
     user = await get_user(db, org_id=claims.org_id, user_id=claims.user_id)
-    if user is None:
+    if user is None or not user.active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired session",
@@ -104,26 +105,57 @@ def require_role(*roles: str) -> Callable[..., Awaitable[User]]:
     return dependency
 
 
-async def get_subject(user: CurrentUser, db: DbSession) -> policy.Subject:
-    """Resolve the caller into a policy Subject, including department membership.
+async def build_subject(db: AsyncSession, user: User) -> policy.Subject:
+    """Resolve one user row into a policy Subject from stored access-model rows.
 
-    Grants still come from the role preset (Phase 2 swaps in stored presets and
-    overrides); **scope** comes from `user_departments` as of Phase 1. A user with no
-    membership rows stays org-wide, so landing the table hid nothing (plan §4.3).
-
-    One extra query per request, on the same session as `get_current_user` — FastAPI
-    caches the `DbSession` dependency, so this is not a second connection.
+    Reads the org's stored role preset, the user's permission overrides, the
+    user's agent profile, and department memberships. Missing rows fall back to
+    the policy defaults so an org or user created without seeding (tests, legacy
+    rows) keeps the documented behaviour. Used by `get_subject` for the caller
+    and by the admin preview endpoint for the target user.
     """
+    preset = await access_repo.get_role_preset(
+        db, org_id=user.org_id, role=user.role
+    )
+    overrides = await access_repo.list_overrides(
+        db, org_id=user.org_id, user_id=user.id
+    )
+    profile = await access_repo.get_agent_profile(
+        db, org_id=user.org_id, user_id=user.id
+    )
     memberships = await departments_repo.memberships_for_user(
         db, org_id=user.org_id, user_id=user.id
     )
+    profile_scope: policy.ProfileScope | None = None
+    if profile is not None:
+        profile_scope = policy.ProfileScope(
+            all_departments=profile.all_departments,
+            knowledge_mode=(
+                "all" if profile.knowledge_mode == "all" else "departments"
+            ),
+            knowledge_department_ids=frozenset(profile.knowledge_department_ids or ()),
+        )
     return policy.subject_for_user(
         user.role,
         user_id=user.id,
         org_id=user.org_id,
         department_ids=frozenset(m.department_id for m in memberships),
-        lead_department_ids=frozenset(m.department_id for m in memberships if m.is_lead),
+        lead_department_ids=frozenset(
+            m.department_id for m in memberships if m.is_lead
+        ),
+        preset_capabilities=list(preset.capabilities) if preset is not None else None,
+        overrides={row.capability: row.effect for row in overrides},
+        profile=profile_scope,
     )
+
+
+async def get_subject(user: CurrentUser, db: DbSession) -> policy.Subject:
+    """Resolve the caller into a policy Subject (grants + ABAC scope).
+
+    FastAPI caches the `DbSession` dependency, so these reads share the request's
+    session and connection with `get_current_user`.
+    """
+    return await build_subject(db, user)
 
 
 SubjectDep = Annotated[policy.Subject, Depends(get_subject)]

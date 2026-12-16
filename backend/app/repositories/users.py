@@ -6,7 +6,7 @@ import unicodedata
 from collections.abc import Collection
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models import Organization, User
@@ -85,6 +85,22 @@ async def list_users(session: AsyncSession, *, org_id: UUID, limit: int = 100) -
         select(User).where(User.org_id == org_id).order_by(User.created_at.desc()).limit(limit)
     )
     return list(result)
+
+
+async def count_active_owners(session: AsyncSession, *, org_id: UUID) -> int:
+    """Active owner rows in the org — the last-owner guard (plan §4.2)."""
+    return int(
+        await session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.org_id == org_id,
+                User.role == "owner",
+                User.active.is_(True),
+            )
+        )
+        or 0
+    )
 
 
 async def get_users_by_ids(
