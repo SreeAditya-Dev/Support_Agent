@@ -296,7 +296,7 @@ async def test_two_orgs_are_fully_isolated(api: ClientFactory) -> None:
         "/api/v1/kb/documents",
         json={"title": "Alpha runbook", "content": "# Refunds\n\nAlpha-only watermark"},
     )
-    assert ingested.status_code == 200, ingested.text
+    assert ingested.status_code == 201, ingested.text
     alpha_hits = await agent_a.post(
         "/api/v1/kb/search", json={"query": "Alpha-only watermark"}
     )

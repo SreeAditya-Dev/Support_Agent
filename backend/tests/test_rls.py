@@ -65,6 +65,10 @@ RLS_TABLES: tuple[str, ...] = (
     "departments",
     "user_departments",
     "audit_log",
+    # Phase 2 (migration 0009): role presets, overrides, agent profiles.
+    "role_presets",
+    "user_permission_overrides",
+    "agent_profiles",
 )
 
 # A dedicated, non-superuser, non-BYPASSRLS role so RLS actually applies.
