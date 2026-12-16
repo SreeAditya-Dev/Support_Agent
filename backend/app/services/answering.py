@@ -155,6 +155,7 @@ async def suggest(
     org_id: UUID,
     on_stage: StageCallback | None = None,
     scope: RetrievalScope | None = None,
+    requested_by: UUID | None = None,
 ) -> Suggestion:
     """Run the full RAG pipeline and persist a Suggestion row.
 
@@ -178,6 +179,9 @@ async def suggest(
         to it, and `validate_citations` only accepts refs that resolve to a
         retrieved chunk — so a citation can never point outside the scope. That is
         the plan §4.4 citation re-check; it needs no second query.
+    requested_by:
+        The user who asked for the suggestion, stored on the row for the daily
+        cap (§7). Optional so batch/offline callers (evals) can omit it.
 
     Returns
     -------
@@ -228,6 +232,7 @@ async def suggest(
             groundedness=None,
             model=None,
             status="escalated",
+            requested_by=requested_by,
         )
 
     # 3. Generate.
@@ -291,6 +296,7 @@ async def suggest(
             groundedness=None,
             model=gen_result.model,
             status="escalated",
+            requested_by=requested_by,
         )
 
     # 4. Citation validation.
@@ -384,6 +390,7 @@ async def suggest(
             groundedness=p_supported,
             model=gen_result.model,
             status="escalated",
+            requested_by=requested_by,
         )
 
     # 6. Persist passing suggestion.
@@ -402,6 +409,7 @@ async def suggest(
         groundedness=p_supported,
         model=gen_result.model,
         status="pending",
+        requested_by=requested_by,
     )
 
 
@@ -431,6 +439,7 @@ async def _safe_suggest(
     org_id: UUID,
     on_stage: StageCallback | None = None,
     scope: RetrievalScope | None = None,
+    requested_by: UUID | None = None,
 ) -> Suggestion:
     """Wrapper that escalates on unexpected exceptions (never 500s the endpoint).
 
@@ -450,6 +459,7 @@ async def _safe_suggest(
             org_id=org_id,
             on_stage=on_stage,
             scope=scope,
+            requested_by=requested_by,
         )
     except Exception as exc:
         logger.exception(
@@ -469,4 +479,5 @@ async def _safe_suggest(
             groundedness=None,
             model=None,
             status="escalated",
+            requested_by=requested_by,
         )

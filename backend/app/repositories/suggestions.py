@@ -21,6 +21,7 @@ async def create_suggestion(
     groundedness: float | None,
     model: str | None,
     status: str = "pending",
+    requested_by: UUID | None = None,
 ) -> Suggestion:
     """Insert and flush; caller commits via the FastAPI ``get_db`` lifecycle."""
     suggestion = Suggestion(
@@ -32,6 +33,7 @@ async def create_suggestion(
         groundedness=groundedness,
         model=model,
         status=status,
+        requested_by=requested_by,
     )
     session.add(suggestion)
     await session.flush()

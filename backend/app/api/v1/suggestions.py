@@ -18,12 +18,19 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import CurrentUser, DbSession, RetrievalScopeDep, TicketScopeDep
+from app.api.deps import (
+    CurrentUser,
+    DbSession,
+    RetrievalScopeDep,
+    TicketScopeDep,
+    require_capability,
+)
 from app.api.v1.visibility import visible_ticket
 from app.domain.models import Ticket as TicketModel
 from app.domain.models import TicketMessage
@@ -33,9 +40,11 @@ from app.domain.schemas import (
     RejectSuggestionRequest,
     SuggestionRead,
 )
+from app.repositories import access as access_repo
 from app.repositories import feedback as feedback_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import tickets as tickets_repo
+from app.services import policy
 from app.services.answering import _safe_suggest
 from app.services.policy import RetrievalScope
 
@@ -43,16 +52,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["suggestions"])
 
-_AGENT_ROLES = frozenset({"owner", "agent"})
-
-
-def _require_agent(role: str) -> None:
-    """Raise 403 when the caller is a requester."""
-    if role not in _AGENT_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only agents and owners can manage suggestions",
-        )
+SuggestionGenerator = Annotated[
+    policy.Subject, Depends(require_capability("suggestion:generate"))
+]
+SuggestionAccepter = Annotated[
+    policy.Subject, Depends(require_capability("suggestion:accept"))
+]
+SuggestionRejecter = Annotated[
+    policy.Subject, Depends(require_capability("suggestion:reject"))
+]
 
 
 def _suggestion_to_schema(s: object) -> SuggestionRead:
@@ -86,6 +94,7 @@ async def _stream_suggestion(
     ticket: TicketModel,
     recent_messages: list[TicketMessage],
     scope: RetrievalScope,
+    requested_by: UUID,
 ) -> StreamingResponse:
     """Stream real pipeline progress, then the finished suggestion.
 
@@ -109,6 +118,7 @@ async def _stream_suggestion(
                 org_id=org_id,
                 on_stage=report,
                 scope=scope,
+                requested_by=requested_by,
             )
             payload = _suggestion_to_schema(suggestion).model_dump(mode="json")
             await queue.put(("suggestion", json.dumps(payload)))
@@ -155,20 +165,40 @@ async def generate_suggestion(
     db: DbSession,
     ticket_scope: TicketScopeDep,
     retrieval_scope: RetrievalScopeDep,
+    _subject: SuggestionGenerator,
     payload: GenerateSuggestionRequest | None = None,
     stream: bool = Query(default=False),
 ) -> SuggestionRead | StreamingResponse:
     """Generate an AI suggestion for a ticket.
 
-    Requires owner or agent role. Requesters receive 403.
+    Requires the `suggestion:generate` capability (requesters receive 403).
     Pass ?stream=true to receive SSE progress events.
 
     `retrieval_scope` is the knowledge boundary: every chunk offered to the model,
     and therefore every citable chunk, is filtered to it (plan §4.4).
-    """
-    _require_agent(user.role)
 
+    The agent profile's ``max_daily_suggestions`` is a soft cap counted from
+    ``suggestions.requested_by`` since 00:00 UTC (plan §7). It is checked before
+    the pipeline starts so a capped agent cannot burn provider spend.
+    """
     ticket = await visible_ticket(db, user, ticket_id, ticket_scope)
+
+    profile = await access_repo.get_agent_profile(
+        db, org_id=user.org_id, user_id=user.id
+    )
+    if profile is not None and profile.max_daily_suggestions is not None:
+        used = await access_repo.count_suggestions_today(
+            db, org_id=user.org_id, user_id=user.id
+        )
+        if used >= profile.max_daily_suggestions:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Daily suggestion limit reached ({used} of "
+                    f"{profile.max_daily_suggestions}). Try again after 00:00 UTC "
+                    "or ask an owner to raise the limit."
+                ),
+            )
 
     recent_messages = await tickets_repo.list_messages(
         db,
@@ -185,6 +215,7 @@ async def generate_suggestion(
             ticket=ticket,
             recent_messages=recent_messages,
             scope=retrieval_scope,
+            requested_by=user.id,
         )
 
     suggestion = await _safe_suggest(
@@ -193,6 +224,7 @@ async def generate_suggestion(
         recent_messages=recent_messages,
         org_id=user.org_id,
         scope=retrieval_scope,
+        requested_by=user.id,
     )
     return _suggestion_to_schema(suggestion)
 
@@ -209,6 +241,7 @@ async def accept_suggestion(
     suggestion_id: UUID,
     user: CurrentUser,
     db: DbSession,
+    _subject: SuggestionAccepter,
     payload: AcceptSuggestionRequest | None = None,
 ) -> SuggestionRead:
     """Accept (and optionally edit) an AI suggestion.
@@ -217,8 +250,6 @@ async def accept_suggestion(
     original answer. The final text is appended as a public TicketMessage so
     the requester sees it.
     """
-    _require_agent(user.role)
-
     suggestion = await suggestions_repo.get_suggestion(
         db, org_id=user.org_id, suggestion_id=suggestion_id
     )
@@ -293,10 +324,9 @@ async def reject_suggestion(
     payload: RejectSuggestionRequest,
     user: CurrentUser,
     db: DbSession,
+    _subject: SuggestionRejecter,
 ) -> SuggestionRead:
     """Reject an AI suggestion with a reason code."""
-    _require_agent(user.role)
-
     suggestion = await suggestions_repo.get_suggestion(
         db, org_id=user.org_id, suggestion_id=suggestion_id
     )
