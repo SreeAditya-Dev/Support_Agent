@@ -34,9 +34,25 @@ PRICES: dict[str, ModelPrice] = {
 }
 
 
-def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    """Return the USD cost of one call, or 0.0 for an unpriced model."""
-    price = PRICES.get(model)
+def estimate_cost(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    price_override: ModelPrice | None = None,
+) -> float:
+    """Return the USD cost of one call, or 0.0 for an unpriced model.
+
+    Args:
+        model: Model identifier
+        input_tokens: Input token count
+        output_tokens: Output token count
+        price_override: Optional per-binding price override (from model_bindings table)
+
+    Returns:
+        Cost in USD, or 0.0 if no price is configured
+    """
+    price = price_override or PRICES.get(model)
     if price is None:
         return 0.0
     billed_in = max(input_tokens, 0)
