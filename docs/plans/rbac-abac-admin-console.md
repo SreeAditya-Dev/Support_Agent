@@ -10,9 +10,14 @@ guards rewired. Behaviour-neutral: 347 unit tests pass, `ruff check app` clean, 
 and `npm run build` clean. Re-verified 2026-12-16: exit criteria re-checked item by item; the one
 remaining gap — two routing tests leaking to the live providers configured in root `.env` — is
 closed by `tests/conftest.py` pinning all providers to `fake`, so `pytest -q` is now fully green
-(350 passed, 76 DB-gated skipped), `ruff check app` clean, `npm run typecheck` clean. Phase 1 is
-paused pending go-ahead (a partial Phase 1 implementation already sits uncommitted in the working
-tree; it has not been advanced or verified as Phase 1 work).
+(350 passed, 76 DB-gated skipped), `ruff check app` clean, `npm run typecheck` clean.
+
+**Phase 1 complete** (2026-12-16) — migration `0008_departments_scope_audit.py` + `init_db.py`
+mirror/RLS/grants, `departments` service + admin API + `audit.py` writer, department scope on
+tickets/KB/retrieval/citations/dedupe, `can_write_document` on ingest/delete, role-string gates
+converted to `require_capability`. Committed in `71d180e`, `6de7d7a`, `a36f709`. Verified
+2026-12-16: `pytest -q` 377 passed / 82 DB-gated skipped, `ruff check app` clean,
+`RUN_DB_TESTS=1 scripts/run_db_tests.py tests/test_departments_db.py tests/test_rls.py` 13 passed.
 Date: 2026-12-15
 Scope: backend authorization + admin API, frontend admin console, provider/model configuration
 Related: `PLAN.md` §5 (routing), §7 (data model), §8 (API), §10 (cost), ADR 0004 (provider abstraction), ADR 0005/0009 (multi-tenant RLS)
@@ -1113,6 +1118,10 @@ Phase 1 has **not** been started under this gate — see the progress note at th
   delete owner-only.
 - **Exit:** an agent in one department cannot list, open, retrieve, ingest into, or delete another
   department's rows; org-wide (`NULL`) rows remain readable but owner-managed for writes.
+
+**Delivered 2026-12-16.** All bullets landed across `71d180e`, `6de7d7a`, `a36f709`; exit gate
+verified with the unit suite (377 passed / 82 DB-gated skipped), `ruff check app` clean, and
+the DB-gated department/RLS tests (13 passed via `scripts/run_db_tests.py`).
 
 ### Phase 2 — Access model and People/Access UI (3 days)
 
