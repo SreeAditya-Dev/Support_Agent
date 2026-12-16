@@ -7,7 +7,12 @@ credential key, per-binding pricing, discovery fallbacks.
 Implementation progress: **Phase 0 complete** (2026-12-15) — `app/services/policy.py`, `Subject`
 + `require_capability`, `/me` capability payload, `useCan`/`<Can>`/`RequireCapability`, nav and
 guards rewired. Behaviour-neutral: 347 unit tests pass, `ruff check app` clean, `npm run typecheck`
-and `npm run build` clean.
+and `npm run build` clean. Re-verified 2026-12-16: exit criteria re-checked item by item; the one
+remaining gap — two routing tests leaking to the live providers configured in root `.env` — is
+closed by `tests/conftest.py` pinning all providers to `fake`, so `pytest -q` is now fully green
+(350 passed, 76 DB-gated skipped), `ruff check app` clean, `npm run typecheck` clean. Phase 1 is
+paused pending go-ahead (a partial Phase 1 implementation already sits uncommitted in the working
+tree; it has not been advanced or verified as Phase 1 work).
 Date: 2026-12-15
 Scope: backend authorization + admin API, frontend admin console, provider/model configuration
 Related: `PLAN.md` §5 (routing), §7 (data model), §8 (API), §10 (cost), ADR 0004 (provider abstraction), ADR 0005/0009 (multi-tenant RLS)
@@ -1082,6 +1087,16 @@ the `/me` and `login` payloads. Deliberately deferred to Phase 1: `admin.py`'s `
 `kb.py`'s `InternalUser` still branch on role strings, because their handlers read `org_id`/`id`
 off the `User` row; converting them to `require_capability` happens alongside the scope work.
 `require_role` therefore stays for bootstrap and for those two gates.
+
+**Re-verified 2026-12-16 (Phase 0 exit gate).** Every bullet above checked against the tree:
+`policy.py` catalog/presets/`Subject`/predicates present, `permissions.py` is a pure delegation
+shim with a parity test, `get_subject`/`require_capability` in `deps.py`, `/me` + login/register
+carry `capabilities`/`scope` recomputed per request, frontend `can()`/`<Can>`/`RequireCapability`
+with capability-driven nav and the TS-union contract test. The exit criterion "unit suite passes"
+now holds literally: `tests/conftest.py` forces `fake` providers (closing the live-`.env` leak
+that failed two routing tests), giving 350 passed / 76 DB-gated skipped, `ruff check app` clean,
+`npm run typecheck` clean. DB-payload tests stay gated behind `RUN_DB_TESTS=1` as designed.
+Phase 1 has **not** been started under this gate — see the progress note at the top of this file.
 
 ### Phase 1 — Departments, audit, scoping (3–4 days)
 

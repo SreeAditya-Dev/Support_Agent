@@ -40,7 +40,7 @@ Backend — use the existing venv (`.venv` is already installed; if missing, run
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q                  # 425 unit tests, no network/DB
+.\.venv\Scripts\python.exe -m pytest -q                  # 426 collected: 350 passed, 76 DB-gated skipped
 .\.venv\Scripts\python.exe -m pytest tests/test_routing.py::test_fake_router_routes_billing -q
 .\.venv\Scripts\python.exe -m ruff check app
 .\.venv\Scripts\python.exe -m alembic upgrade head
@@ -122,15 +122,15 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - `scripts/smoke_stack.py` force-kills whatever listens on :3000/:8000 before and after the run. Do not run it if other servers on those ports matter. It expects `backend/.venv`.
 - It runs `npm run start`, so `npm run build` must be current after any frontend change.
 - Baseline checks (verified 2026-12-08): `ruff check app` passes; `ruff check .` fails only with 4 pre-existing E501s in `scripts/init_db.py`; `mypy app` has 6 pre-existing `dict` type-arg errors. Treat these as baseline, not regressions — do not "fix" them as part of unrelated work.
-- `pytest -q` = 425 collected: 349 run without network/DB and 76 DB tests skip unless
+- `pytest -q` = 426 collected: 350 run without network/DB and 76 DB tests skip unless
   `RUN_DB_TESTS=1` (URL/slug normalisation, capability presets + ABAC predicates in
   `app/services/policy.py`, RBAC rules, Argon2/JWT helpers, KB chunking/HTML/MIME/SSRF/RRF,
   routing bands/margin/fallback, citation validation/groundedness gate, dedupe
-  thresholds/verification, cost aggregation). **Two tests fail in this checkout for
-  environmental reasons, not code reasons:** `tests/test_routing.py::{test_fake_router_routes_billing,
-  test_route_returns_all_answers}` call the live providers configured in root `.env` (Gemini
-  `gemini-decision-1` returns 404, Anthropic reports the credit balance is too low). Confirmed
-  pre-existing by stashing all work and re-running at HEAD. `pytest-asyncio` is in auto mode.
+  thresholds/verification, cost aggregation). `tests/conftest.py` pins all three provider
+  switches to `fake` (real env vars beat the root `.env` in pydantic-settings), so the suite
+  is hermetic even when `.env` points at live endpoints — before that conftest, the two
+  `test_routing.py` fake-router tests made real HTTP calls and failed on dead live keys.
+  `pytest-asyncio` is in auto mode.
   In cmd.exe `set VAR=1 && pytest` does not stick — use `scripts\run_db_tests.py`, which sets
   the variable in-process.
 - `pymupdf` is pinned `<2` (2.x drags in `onnxruntime`/`numpy` via the layout extra). `kb_chunks.tsv` is `GENERATED ALWAYS ... STORED`; it is mapped with `Computed` and must never be inserted/updated.
