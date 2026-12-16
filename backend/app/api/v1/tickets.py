@@ -114,6 +114,7 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
         requester_id=ticket.requester_id,
         assignee_id=ticket.assignee_id,
         team_id=ticket.team_id,
+        department_id=ticket.department_id,
         language=ticket.language,
         resolved_at=ticket.resolved_at,
         messages=[MessageRead.model_validate(message) for message in messages],
@@ -230,13 +231,16 @@ async def update_ticket(
             detail="Requesters may only set status to 'closed'",
         )
 
-    if changes.get("team_id") is not None and (
-        await teams_repo.get_team(db, org_id=user.org_id, team_id=changes["team_id"]) is None
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="team_id does not belong to this organization",
+    new_team = None
+    if changes.get("team_id") is not None:
+        new_team = await teams_repo.get_team(
+            db, org_id=user.org_id, team_id=changes["team_id"]
         )
+        if new_team is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="team_id does not belong to this organization",
+            )
     if changes.get("assignee_id") is not None and (
         await users_repo.get_user(db, org_id=user.org_id, user_id=changes["assignee_id"]) is None
     ):
@@ -246,6 +250,12 @@ async def update_ticket(
         )
 
     tickets_repo.apply_update(ticket, changes)
+    if "team_id" in changes:
+        # The ticket's department follows its team (plan §6): a manually routed
+        # ticket lands in the team's department, and clearing the team makes it
+        # org-wide again. Set here, not via `changes`, so a client can never
+        # patch department_id independently of the team.
+        ticket.department_id = new_team.department_id if new_team is not None else None
     await db.flush()
     return await _detail(db, user, ticket)
 
@@ -333,6 +343,9 @@ async def route_existing_ticket(
         team = await teams_repo.get_team_by_name(db, org_id=user.org_id, name=result.team)
         if team is not None:
             ticket.team_id = team.id
+            # Routing behavior is unchanged except the department follows the
+            # routed team (plan §6); a team with no department leaves it org-wide.
+            ticket.department_id = team.department_id
 
     await routing_repo.record(
         db,

@@ -25,6 +25,10 @@ MAX_DEPTH = 3
 
 SLUG_FALLBACK = "department"
 
+# Every org is seeded with this root department; new teams default into it.
+GENERAL_NAME = "General"
+GENERAL_SLUG = "general"
+
 
 class DepartmentTreeError(ValueError):
     """Base class for tree-shape rejections (mapped to 400/409 by the API)."""
@@ -169,6 +173,13 @@ def validate_parent(
     if department_id is not None and parent_id == department_id:
         raise CycleDetected("a department cannot be its own parent")
 
+    if department_id is not None and _is_descendant(
+        candidate=parent_id, ancestor=department_id, parents=parents
+    ):
+        # Checked before depth: moving a node under its descendant also breaks
+        # the depth limit, but the cycle is the real problem and must be named.
+        raise CycleDetected("cannot move a department under its own descendant")
+
     parent_depth = depth_of(parent_id, parents)
     if department_id is None:
         if parent_depth + 1 > MAX_DEPTH:
@@ -182,8 +193,6 @@ def validate_parent(
         raise DepthExceeded(
             f"depth would be {parent_depth + remaining}, limit is {MAX_DEPTH}"
         )
-    if _is_descendant(candidate=parent_id, ancestor=department_id, parents=parents):
-        raise CycleDetected("cannot move a department under its own descendant")
 
 
 def _is_descendant(

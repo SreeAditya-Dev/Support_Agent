@@ -154,11 +154,10 @@ def _member_rows(
 async def list_departments(
     subject: InternalUser,
     db: DbSession,
-    include_inactive: bool = False,
 ) -> list[DepartmentNode]:
-    """The org's department tree, active nodes only by default."""
+    """The org's department tree, active nodes only (plan §6 API contract)."""
     rows = await departments_repo.list_departments(
-        db, org_id=subject_org_id(subject), include_inactive=include_inactive
+        db, org_id=subject_org_id(subject), include_inactive=False
     )
     return _render_tree(rows)
 

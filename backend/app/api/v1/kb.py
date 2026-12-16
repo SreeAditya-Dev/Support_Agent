@@ -108,7 +108,7 @@ def _ingest_response(result: ingestion.IngestedDocument) -> KbIngestResponse:
 # --------------------------------------------------------------------------- #
 # ingestion
 # --------------------------------------------------------------------------- #
-@router.post("/documents", response_model=KbIngestResponse)
+@router.post("/documents", response_model=KbIngestResponse, status_code=status.HTTP_201_CREATED)
 async def ingest_document(
     payload: KbIngestRequest,
     subject: ReadOnly,

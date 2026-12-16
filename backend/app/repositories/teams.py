@@ -8,6 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models import Team
+from app.repositories import departments as departments_repo
+from app.services.departments import GENERAL_SLUG
 
 
 async def create_team(
@@ -20,6 +22,14 @@ async def create_team(
     active: bool = True,
     department_id: UUID | None = None,
 ) -> Team:
+    if department_id is None:
+        # Plan §6: General is the default home for new teams. An org created
+        # before Phase 1 has one via the 0008 backfill; if none exists yet the
+        # team stays org-wide (NULL) rather than failing the insert.
+        general = await departments_repo.get_department_by_slug(
+            session, org_id=org_id, slug=GENERAL_SLUG
+        )
+        department_id = general.id if general is not None else None
     team = Team(
         org_id=org_id,
         name=name,

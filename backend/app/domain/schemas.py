@@ -450,6 +450,7 @@ class TicketDetail(Ticket):
     requester_id: UUID | None = None
     assignee_id: UUID | None = None
     team_id: UUID | None = None
+    department_id: UUID | None = None
     language: str | None = None
     resolved_at: datetime | None = None
     messages: list[MessageRead] = Field(default_factory=list)

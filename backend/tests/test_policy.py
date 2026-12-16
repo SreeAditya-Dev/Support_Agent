@@ -286,6 +286,72 @@ def test_permissions_shim_matches_policy(role: str) -> None:
 # --------------------------------------------------------------------------- #
 # cross-stack contract (drift guard)
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# Phase 1: membership-derived scope (subject_for_user + scope dataclasses)
+# --------------------------------------------------------------------------- #
+def test_owner_is_always_org_wide_even_with_memberships() -> None:
+    subject = policy.subject_for_user(
+        policy.OWNER, user_id=uuid4(), department_ids=frozenset({uuid4()})
+    )
+    assert subject.all_departments is True
+    assert subject.knowledge_mode == "all"
+    assert subject.knowledge_department_ids == frozenset()
+
+
+def test_unscoped_internal_user_stays_org_wide() -> None:
+    # Landing migration 0008 must hide nothing: no membership rows == today's behaviour.
+    for role in (policy.OWNER, policy.AGENT):
+        subject = policy.subject_for_user(role, user_id=uuid4())
+        assert subject.all_departments is True
+        assert subject.knowledge_mode == "all"
+
+
+def test_scoped_agent_narrows_ticket_and_knowledge_scope_to_membership() -> None:
+    mine, other = uuid4(), uuid4()
+    subject = policy.subject_for_user(
+        policy.AGENT,
+        user_id=uuid4(),
+        department_ids=frozenset({mine}),
+        lead_department_ids=frozenset({mine}),
+    )
+    assert subject.all_departments is False
+    assert subject.department_ids == frozenset({mine})
+    assert subject.lead_department_ids == frozenset({mine})
+    assert subject.knowledge_mode == "departments"
+    assert subject.knowledge_department_ids == frozenset({mine})
+    # Assignment grants ticket visibility, never knowledge (plan §4.3): another
+    # department's ticket is invisible until it is assigned to this agent.
+    assignee = subject.user_id
+    assert not policy.can_view_ticket(subject, requester_id=None, department_id=other)
+    assert policy.can_view_ticket(
+        subject, requester_id=None, assignee_id=assignee, department_id=other
+    )
+    assert not policy.can_read_document(subject, department_id=other)
+
+
+def test_requester_is_never_org_wide() -> None:
+    subject = policy.subject_for_user(
+        policy.REQUESTER, user_id=uuid4(), department_ids=frozenset({uuid4()})
+    )
+    assert subject.all_departments is False
+
+
+def test_ticket_and_retrieval_scopes_derive_from_subject() -> None:
+    mine = uuid4()
+    agent = policy.subject_for_user(policy.AGENT, user_id=uuid4(), department_ids=frozenset({mine}))
+    ticket_scope = policy.ticket_scope(agent)
+    assert ticket_scope.all_departments is False
+    assert ticket_scope.department_ids == frozenset({mine})
+    retrieval = policy.retrieval_scope(agent)
+    assert retrieval.all_departments is False
+    assert retrieval.department_ids == frozenset({mine})
+    # Agent preset has no kb:read_restricted; the owner's does.
+    assert retrieval.allow_restricted is False
+    owner_retrieval = policy.retrieval_scope(policy.subject_for_user(policy.OWNER, user_id=uuid4()))
+    assert owner_retrieval.all_departments is True
+    assert owner_retrieval.allow_restricted is True
+
+
 FRONTEND_TYPES = Path(__file__).resolve().parents[2] / "frontend" / "lib" / "api.ts"
 
 

@@ -61,6 +61,10 @@ RLS_TABLES: tuple[str, ...] = (
     "model_calls",
     "agent_runs",
     "agent_steps",
+    # Phase 1 (migration 0008): departments tree, membership, audit log.
+    "departments",
+    "user_departments",
+    "audit_log",
 )
 
 # A dedicated, non-superuser, non-BYPASSRLS role so RLS actually applies.

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Response, status
 
-from app.api.deps import CurrentUser, DbSession
+from app.api.deps import CurrentUser, DbSession, get_subject
 from app.core.config import get_settings
 from app.core.security import (
     burn_password_check,
@@ -29,7 +29,6 @@ from app.domain.schemas import (
     UserRead,
 )
 from app.repositories import users as users_repo
-from app.services import policy
 from app.services.accounts import create_org_with_owner
 
 router = APIRouter(tags=["auth"])
@@ -37,14 +36,16 @@ router = APIRouter(tags=["auth"])
 _INVALID_CREDENTIALS = "Invalid email or password"
 
 
-def _me_payload(user: User, org: object) -> MeResponse:
+async def _me_payload(db: DbSession, user: User, org: object) -> MeResponse:
     """Session payload: identity, org, and the resolved authorization surface.
 
     Capabilities and scope are recomputed from the database-backed user on every call,
     so a role or preset change applies to the next request without a re-login and the
-    JWT never carries stale grants.
+    JWT never carries stale grants. Scope goes through ``get_subject`` (the same
+    dependency the ticket/KB endpoints use) so department memberships are reflected
+    here too — a role-only subject would report every scoped agent as org-wide.
     """
-    subject = policy.subject_for_role(user.role, user_id=user.id)
+    subject = await get_subject(user, db)
     return MeResponse(
         user=UserRead.model_validate(user),
         org=OrganizationRead.model_validate(org),
@@ -105,7 +106,7 @@ async def register(
         name=payload.name,
     )
     _issue_session(response, user=user)
-    return _me_payload(user, org)
+    return await _me_payload(db, user, org)
 
 
 @router.post("/auth/login", response_model=MeResponse)
@@ -134,7 +135,7 @@ async def login(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_INVALID_CREDENTIALS)
 
     _issue_session(response, user=user)
-    return _me_payload(user, org)
+    return await _me_payload(db, user, org)
 
 
 @router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -155,7 +156,7 @@ async def me(user: CurrentUser, db: DbSession) -> MeResponse:
     org = await users_repo.get_organization(db, org_id=user.org_id)
     if org is None:  # token for a deleted org; treat as unauthenticated
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session is stale")
-    return _me_payload(user, org)
+    return await _me_payload(db, user, org)
 
 
 @router.get("/auth/session", include_in_schema=False)
