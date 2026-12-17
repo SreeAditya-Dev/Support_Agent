@@ -17,3 +17,4 @@ UserAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_US
 AccessAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_ACCESS))]
 RoutingAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_ROUTING))]
 AuditReader = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_AUDIT))]
+ModelsAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_MODELS))]

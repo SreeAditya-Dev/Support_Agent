@@ -30,7 +30,8 @@ from app.core.config import get_settings
 from app.core.db import scope_to_org
 from app.domain.models import Suggestion, Ticket, TicketMessage
 from app.providers.base import DecisionQuestion
-from app.providers.registry import get_decision_provider, get_generation_provider
+from app.providers.factory import decision_provider_for, generation_provider_for
+from app.providers.resolver import resolve
 from app.repositories import model_calls as mc_repo
 from app.repositories import suggestions as suggestions_repo
 from app.services.pii import Record, redact_pii
@@ -48,6 +49,21 @@ StageCallback = Callable[[str], Awaitable[None]]
 STAGE_RETRIEVING = "retrieving"
 STAGE_GENERATING = "generating"
 STAGE_VALIDATING = "validating"
+
+
+# --------------------------------------------------------------------------- #
+# Backward-compatible provider shims (delegate to resolver, plan §8.3).
+# These exist so existing tests can patch them; production code calls them
+# with await, which routes through resolve() -> embedding_provider_for etc.
+# --------------------------------------------------------------------------- #
+async def get_generation_provider(session: AsyncSession, org_id: UUID):
+    resolved = await resolve(session, org_id, "generation")
+    return generation_provider_for(resolved)
+
+
+async def get_decision_provider(session: AsyncSession, org_id: UUID):
+    resolved = await resolve(session, org_id, "groundedness")
+    return decision_provider_for(resolved)
 
 
 async def _noop_stage(stage: str) -> None:
@@ -242,7 +258,7 @@ async def suggest(
         ticket.id,
         len(chunks),
     )
-    gen_provider = get_generation_provider()
+    gen_provider = await get_generation_provider(session, org_id)
     context_chunks: list[tuple[str, str]] = []
     chunk_pii_count = 0
     if get_settings().pii_redaction_enabled:
@@ -340,7 +356,7 @@ async def suggest(
             "One or more factual claims are not supported by or contradict the context."
         ),
     )
-    dec_provider = get_decision_provider()
+    dec_provider = await get_decision_provider(session, org_id)
     dec_result = await dec_provider.decide(
         text_parts=[
             f"Context:\n{context_text}",

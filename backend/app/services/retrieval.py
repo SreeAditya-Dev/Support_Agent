@@ -27,7 +27,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.providers.registry import get_embedding_provider
+from app.providers.factory import embedding_provider_for
+from app.providers.resolver import resolve
 from app.repositories import kb as kb_repo
 from app.services.policy import RetrievalScope
 
@@ -155,7 +156,7 @@ async def search(
     if not text:
         return []
 
-    provider = get_embedding_provider()
+    provider = embedding_provider_for(await resolve(session, org_id, "embedding"))
     # `query` for search -- never `passage` here.
     t0 = time.perf_counter()
     embed_result = await provider.embed([text], input_type="query")

@@ -324,6 +324,8 @@ async def route_existing_ticket(
     result = await route_ticket(
         RouteRequest(subject=ticket.subject, body=ticket.body),
         teams=org_taxonomy,
+        db=db,
+        org_id=user.org_id,
     )
 
     # Persist evidence envelope in the probabilities JSONB column.
@@ -393,7 +395,7 @@ async def route_preview(
     if org_teams_list:
         org_taxonomy = {t.name: (t.description or t.name) for t in org_teams_list}
 
-    return await route_ticket(payload, teams=org_taxonomy)
+    return await route_ticket(payload, teams=org_taxonomy, db=db, org_id=user.org_id)
 
 
 # --------------------------------------------------------------------------- #

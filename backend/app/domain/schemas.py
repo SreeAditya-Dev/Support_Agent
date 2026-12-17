@@ -811,3 +811,118 @@ class FeedbackAnalyticsResponse(BaseModel):
     weekly: list[FeedbackWeekItem]
     window: dict[str, str | None]
 
+
+# --------------------------------------------------------------------------- #
+# Phase 3: provider configuration + model bindings (plan §8, §9)
+# --------------------------------------------------------------------------- #
+
+class ProviderKind(StrEnum):
+    google = "google"
+    anthropic = "anthropic"
+    openai = "openai"
+    nvidia = "nvidia"
+    azure_openai = "azure_openai"
+    openai_compatible = "openai_compatible"
+
+
+class ProviderCredentialStatus(StrEnum):
+    unverified = "unverified"
+    ok = "ok"
+    error = "error"
+    disabled = "disabled"
+
+
+class BindingPurpose(StrEnum):
+    decision = "decision"
+    generation = "generation"
+    embedding = "embedding"
+    groundedness = "groundedness"
+
+
+class ProviderCredentialRead(BaseModel):
+    """Credential metadata — never the key itself (write-only)."""
+
+    id: UUID
+    org_id: UUID
+    kind: ProviderKind
+    label: str
+    base_url: str | None
+    has_key: bool
+    last4: str | None
+    fingerprint: str | None
+    key_version: int
+    status: ProviderCredentialStatus
+    last_checked_at: str | None
+    last_error: str | None
+    extra: dict[str, object] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProviderCredentialCreate(BaseModel):
+    kind: ProviderKind
+    label: str = Field(min_length=1, max_length=120)
+    base_url: str | None = None
+    api_key: str | None = None
+
+
+class ProviderCredentialUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=120)
+    base_url: str | None = Field(default=None)
+    change_base_url: bool = False
+    api_key: str | None = Field(default=None)  # None=unchanged, ""=clear, otherwise=replace
+
+
+class ModelBindingRead(BaseModel):
+    purpose: BindingPurpose
+    model_id: str
+    params: dict[str, object] = Field(default_factory=dict)
+    fallback_purpose: str | None = None
+    fallback_model_id: str | None = None
+    input_price_per_mtok: float | None = None
+    output_price_per_mtok: float | None = None
+    active: bool
+    credential: ProviderCredentialRead | None = None
+    updated_at: datetime
+
+
+class ModelBindingUpsert(BaseModel):
+    purpose: BindingPurpose
+    credential_id: UUID
+    model_id: str = Field(min_length=1)
+    params: dict[str, object] = Field(default_factory=dict)
+    fallback_credential_id: UUID | None = None
+    fallback_model_id: str | None = None
+    input_price_per_mtok: float | None = None
+    output_price_per_mtok: float | None = None
+
+
+class ModelBindingTestResult(BaseModel):
+    purpose: BindingPurpose
+    model_id: str
+    provider: str
+    passed: bool
+    latency_ms: int
+    detail: str | None = None
+    dimensions: int | None = None
+    model_id_returned: str | None = None
+
+
+class ModelCatalogEntry(BaseModel):
+    id: str
+    label: str
+    purposes: list[BindingPurpose]
+    source: str  # "discovered" | "catalog" | "manual"
+    context_window: int | None = None
+    dimensions: int | None = None
+
+
+class BudgetStatusRead(BaseModel):
+    limit_usd: float
+    spent_usd: float
+    remaining_usd: float
+    percent_used: float
+    mode: str
+    exceeded: bool
+    warning: bool
+

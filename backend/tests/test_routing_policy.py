@@ -157,12 +157,12 @@ def test_margin_two_entries() -> None:
     assert abs(_compute_margin(probs) - 0.50) < 1e-9
 
 
-def test_margin_single_entry_is_one() -> None:
-    assert _compute_margin({"billing": 0.90}) == 1.0
+def test_margin_single_entry_is_zero() -> None:
+    assert _compute_margin({"billing": 0.90}) == 0.0
 
 
-def test_margin_empty_is_one() -> None:
-    assert _compute_margin({}) == 1.0
+def test_margin_empty_is_zero() -> None:
+    assert _compute_margin({}) == 0.0
 
 
 def test_margin_many_entries() -> None:

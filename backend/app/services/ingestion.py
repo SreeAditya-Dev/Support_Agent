@@ -56,10 +56,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.domain.models import KbDocument
 from app.domain.schemas import KbDocumentStatus, KbSourceType
-from app.providers.registry import get_embedding_provider
+from app.providers.factory import embedding_provider_for
+from app.providers.resolver import resolve
 from app.repositories import kb as kb_repo
 
 logger = logging.getLogger(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Backward-compatible provider shim (delegate to resolver, plan §8.3).
+# --------------------------------------------------------------------------- #
+async def get_embedding_provider(session: AsyncSession, org_id: UUID):
+    resolved = await resolve(session, org_id, "embedding")
+    return embedding_provider_for(resolved)
+
 
 # --------------------------------------------------------------------------- #
 # limits and constants
@@ -726,9 +736,13 @@ class IngestedDocument:
     reused: bool = False
 
 
-async def _embed(texts: list[str]) -> tuple[list[list[float]], str]:
+async def _embed(
+    session: AsyncSession,
+    org_id: UUID,
+    texts: list[str],
+) -> tuple[list[list[float]], str]:
     """Embed in batches with `input_type="passage"` and validate the dimensions."""
-    provider = get_embedding_provider()
+    provider = await get_embedding_provider(session, org_id)
     dimensions = get_settings().embedding_dimensions
     vectors: list[list[float]] = []
     model = "unknown"
@@ -828,7 +842,7 @@ async def ingest_text(
     await session.flush()
 
     try:
-        vectors, model = await _embed([chunk.text for chunk in chunks])
+        vectors, model = await _embed(session, org_id, [chunk.text for chunk in chunks])
         await kb_repo.create_chunks(
             session,
             org_id=org_id,
@@ -960,7 +974,7 @@ async def reindex_document(
     if not chunks:
         raise IngestionError("Document has no chunks to re-embed")
 
-    vectors, model = await _embed([chunk.content for chunk in chunks])
+    vectors, model = await _embed(session, org_id, [chunk.content for chunk in chunks])
     for chunk, vector in zip(chunks, vectors, strict=True):
         chunk.embedding = vector
         chunk.token_count = estimate_tokens(chunk.content)

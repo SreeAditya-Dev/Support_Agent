@@ -36,12 +36,27 @@ from app.core.config import get_settings
 from app.domain.models import Suggestion, Ticket, TicketMessage
 from app.domain.schemas import RelatedTicket
 from app.providers.base import DecisionAnswer, DecisionQuestion
-from app.providers.registry import get_decision_provider, get_embedding_provider
+from app.providers.factory import decision_provider_for, embedding_provider_for
+from app.providers.resolver import resolve
 from app.repositories import model_calls as mc_repo
 from app.services.pii import redact_pii
 from app.services.policy import TicketScope
 
 logger = logging.getLogger(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Backward-compatible provider shims (delegate to resolver, plan §8.3).
+# --------------------------------------------------------------------------- #
+async def get_embedding_provider(session: AsyncSession, org_id: UUID):
+    resolved = await resolve(session, org_id, "embedding")
+    return embedding_provider_for(resolved)
+
+
+async def get_decision_provider(session: AsyncSession, org_id: UUID):
+    resolved = await resolve(session, org_id, "decision")
+    return decision_provider_for(resolved)
+
 
 _PROVIDER_NAMES: dict[str, str] = {
     "nvidia": "nvidia",
@@ -92,7 +107,7 @@ async def _ensure_ticket_embedding(
             )
         text_to_embed = redacted_text
 
-    provider = get_embedding_provider()
+    provider = await get_embedding_provider(session, org_id)
     t0 = time.perf_counter()
     result = await provider.embed([text_to_embed], input_type="passage")
     latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -345,7 +360,7 @@ async def _verify_candidates(
                 source_ticket_id,
             )
 
-    provider = get_decision_provider()
+    provider = await get_decision_provider(session, org_id)
     t0 = time.perf_counter()
     try:
         result = await provider.decide(text_parts=text_parts, questions=questions)

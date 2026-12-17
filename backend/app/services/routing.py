@@ -32,6 +32,8 @@ from app.providers.base import (
     DecisionQuestion,
     GenerationProvider,
 )
+from app.providers.factory import decision_provider_for, generation_provider_for
+from app.providers.resolver import ResolvedModel, call_with_fallback, resolve
 from app.services.injection import InjectionFinding, mentioned_teams, sanitise_injection
 from app.services.pii import redact_pii
 
@@ -94,9 +96,14 @@ def build_questions(teams: dict[str, str] | None = None) -> list[DecisionQuestio
 
 
 def _compute_margin(probabilities: dict[str, float]) -> float:
-    """Return top-1 minus top-2 probability; 1.0 when fewer than 2 entries."""
+    """Return top-1 minus top-2 probability; 0.0 when fewer than 2 entries.
+
+    Plan §8.6: a generic adapter that omits probabilities must not look
+    maximally confident, so fewer than two entries yields 0.0 margin (forcing
+    at least review) rather than 1.0 (which would look like auto-route).
+    """
     if len(probabilities) < 2:
-        return 1.0
+        return 0.0
     sorted_probs = sorted(probabilities.values(), reverse=True)
     return sorted_probs[0] - sorted_probs[1]
 
@@ -110,8 +117,40 @@ def _classify_band(
     review_route_confidence: float,
     auto_route_margin: float,
     min_in_scope: float,
+    calibrated: bool = True,
+    allow_uncalibrated_auto_route: bool = False,
 ) -> RoutingBand:
-    """Apply three-band policy (PLAN.md §5.3). Most conservative band wins."""
+    """Apply three-band policy (PLAN.md §5.3). Most conservative band wins.
+
+    Plan §8.6: when ``calibrated is False`` (chat model in JSON mode), cap the
+    result at ``review`` unless the org opts into
+    ``settings.allow_uncalibrated_auto_route = true``.
+    """
+    band = _classify_band_uncapped(
+        confidence=confidence,
+        margin=margin,
+        in_scope=in_scope,
+        auto_route_confidence=auto_route_confidence,
+        review_route_confidence=review_route_confidence,
+        auto_route_margin=auto_route_margin,
+        min_in_scope=min_in_scope,
+    )
+    if not calibrated and not allow_uncalibrated_auto_route and band == "auto":
+        return "review"
+    return band
+
+
+def _classify_band_uncapped(
+    *,
+    confidence: float,
+    margin: float,
+    in_scope: float | None,
+    auto_route_confidence: float,
+    review_route_confidence: float,
+    auto_route_margin: float,
+    min_in_scope: float,
+) -> RoutingBand:
+    """Apply three-band policy without the calibration cap."""
     # human conditions (checked first so they always win)
     if in_scope is not None and in_scope < min_in_scope:
         return "human"
@@ -207,6 +246,8 @@ async def route_ticket(
     request: RouteRequest,
     *,
     teams: dict[str, str] | None = None,
+    db=None,
+    org_id=None,
     _decision_provider: DecisionProvider | None = None,
     _generation_provider: GenerationProvider | None = None,
 ) -> RouteResponse:
@@ -215,16 +256,42 @@ async def route_ticket(
     ``teams`` — org taxonomy ``{name: description}``; falls back to
     ``DEFAULT_TEAMS`` when ``None``. Injectable providers enable unit tests
     without touching the registry / settings.
+
+    ``db`` / ``org_id`` — when provided, resolution goes through the plan §8.3
+    resolver (DB binding → env → fake) with binding fallback. When omitted,
+    falls back to the legacy registry providers for backward compatibility.
     """
     settings = get_settings()
 
     # Resolve providers (allow injection for testing)
     if _decision_provider is None:
-        from app.providers.registry import get_decision_provider
-        _decision_provider = get_decision_provider()
+        if db is not None and org_id is not None:
+            from app.providers.resolver import reset_resolver_cache
+
+            reset_resolver_cache()
+            resolved = await resolve(db, org_id, "decision")
+            _decision_provider = decision_provider_for(resolved)
+            decision_calibrated = resolved.calibrated
+        else:
+            from app.providers.registry import get_decision_provider
+
+            _decision_provider = get_decision_provider()
+            decision_calibrated = True
+    else:
+        decision_calibrated = True
+
     if _generation_provider is None:
-        from app.providers.registry import get_generation_provider
-        _generation_provider = get_generation_provider()
+        if db is not None and org_id is not None:
+            resolved_gen = await resolve(db, org_id, "generation")
+            _generation_provider = generation_provider_for(resolved_gen)
+            generation_model = resolved_gen.model_id
+        else:
+            from app.providers.registry import get_generation_provider
+
+            _generation_provider = get_generation_provider()
+            generation_model = settings.anthropic_model
+    else:
+        generation_model = "injected"
 
     effective_teams = dict(teams) if teams else dict(DEFAULT_TEAMS)
     if "other" not in effective_teams:
@@ -239,8 +306,6 @@ async def route_ticket(
         text_parts.append(f"Product: {request.product}")
 
     # Strip prompt-injection spans before every model call (PLAN.md §12).
-    # Runs on the raw text first; the PII pass below then applies to the
-    # sanitised text exactly as before.
     injection_suspected = False
     injection_findings: list[InjectionFinding] = []
     if settings.injection_detection_enabled:
@@ -271,7 +336,7 @@ async def route_ticket(
                 "routing: redacted %d PII entities before decision call", pii_count
             )
 
-    # --- Stage 1: Decision provider ---
+    # --- Stage 1: Decision provider (with binding fallback) ---
     team = "other"
     confidence = 0.0
     probabilities: dict[str, object] = {}
@@ -282,25 +347,60 @@ async def route_ticket(
     latency_ms = 0
     cost_usd = 0.0
     fallback_stage = "decision"
+    fallback_from: str | None = None
     t0 = time.perf_counter()
 
     try:
-        (
-            team,
-            confidence,
-            probabilities,
-            in_scope,
-            severity,
-            churn_risk,
-            model,
-            latency_ms,
-            cost_usd,
-            fallback_stage,
-        ) = await _attempt_decision(
-            decision_provider=_decision_provider,
-            text_parts=text_parts,
-            questions=questions,
-        )
+        if db is not None and org_id is not None:
+            # Resolver path: try primary, fall back to binding fallback on ProviderUnavailable
+            resolved = await resolve(db, org_id, "decision")
+
+            async def _call(resolved_model: ResolvedModel):
+                p = decision_provider_for(resolved_model)
+                return await p.decide(text_parts=text_parts, questions=questions)
+
+            result, model_that_ran, metadata = await call_with_fallback(resolved, _call)
+            fallback_from = metadata.get("fallback_from")
+            model = model_that_ran.model_id
+            latency_ms = result.latency_ms
+            cost_usd = result.cost_usd
+
+            team_ans: DecisionAnswer = result.answers["team"]
+            in_scope_ans: DecisionAnswer = result.answers["in_scope"]
+            severity_ans: DecisionAnswer = result.answers.get("severity", DecisionAnswer(
+                key="severity", type="score", confidence=0.0
+            ))
+            churn_ans: DecisionAnswer = result.answers.get("churn_risk", DecisionAnswer(
+                key="churn_risk", type="score", confidence=0.0
+            ))
+            probs_obj: dict[str, object] = dict(team_ans.probabilities)
+            team = team_ans.choice or "other"
+            confidence = team_ans.confidence
+            probabilities = probs_obj
+            in_scope = in_scope_ans.probability
+            severity = severity_ans.score
+            churn_risk = churn_ans.score
+            model = result.model
+            latency_ms = result.latency_ms
+            cost_usd = result.cost_usd
+            fallback_stage = "decision"
+        else:
+            (
+                team,
+                confidence,
+                probabilities,
+                in_scope,
+                severity,
+                churn_risk,
+                model,
+                latency_ms,
+                cost_usd,
+                fallback_stage,
+            ) = await _attempt_decision(
+                decision_provider=_decision_provider,
+                text_parts=text_parts,
+                questions=questions,
+            )
     except Exception as exc:
         logger.warning("Decision provider failed (%s), trying generation fallback", exc)
         # --- Stage 2: Generation provider fallback ---
@@ -309,7 +409,7 @@ async def route_ticket(
                 generation_provider=_generation_provider,
                 text_parts=text_parts,
                 teams=effective_teams,
-                model_name=settings.anthropic_model,
+                model_name=generation_model,
                 started=t0,
             )
             team = gen_team
@@ -335,10 +435,16 @@ async def route_ticket(
     if fallback_stage != "decision":
         probabilities["fallback"] = 1.0
         probabilities["fallback_stage"] = fallback_stage
+        if fallback_from:
+            probabilities["fallback_from"] = fallback_from
 
     margin = _compute_margin(
-        {k: v for k, v in probabilities.items()
-         if k not in ("fallback", "fallback_stage") and isinstance(v, (int, float))}
+        {
+            k: v
+            for k, v in probabilities.items()
+            if k not in ("fallback", "fallback_stage", "fallback_from")
+            and isinstance(v, (int, float))
+        }
     )
 
     # Discount an attacker-named team: if the prediction merely echoes a
@@ -361,6 +467,19 @@ async def route_ticket(
                 else 0.0
             )
 
+    # Read org settings for allow_uncalibrated_auto_route if db/org_id available
+    allow_uncalibrated = False
+    if db is not None and org_id is not None:
+        from sqlalchemy import select
+
+        from app.domain.models import Organization
+
+        org_result = await db.execute(
+            select(Organization.settings).where(Organization.id == org_id)
+        )
+        org_settings = org_result.scalar_one_or_none() or {}
+        allow_uncalibrated = bool(org_settings.get("allow_uncalibrated_auto_route", False))
+
     band = _classify_band(
         confidence=confidence,
         margin=margin,
@@ -369,6 +488,8 @@ async def route_ticket(
         review_route_confidence=settings.review_route_confidence,
         auto_route_margin=settings.auto_route_margin,
         min_in_scope=settings.min_in_scope,
+        calibrated=decision_calibrated,
+        allow_uncalibrated_auto_route=allow_uncalibrated,
     )
 
     # Always force human band for synthetic/generation fallback with zero confidence

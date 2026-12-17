@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.v1.admin import access, audit, routing, users
+from app.api.v1.admin import access, audit, models, routing, users
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 router.include_router(users.router)
 router.include_router(access.router)
 router.include_router(routing.router)
+router.include_router(models.router)
 router.include_router(audit.router)

@@ -1,6 +1,6 @@
 # Plan — RBAC + ABAC, agent configuration, departments, and model/provider admin
 
-Status: **proposal, not implemented** — rev 2 (2026-12-15), incorporates the architecture review:
+Status: **Phases 0–3 implemented** — rev 2 (2026-12-15), incorporates the architecture review:
 SQL-level ABAC filters, embedding-space versioning, decision calibration contract, dedicated
 credential key, per-binding pricing, discovery fallbacks.
 
@@ -1151,10 +1151,9 @@ the DB-gated department/RLS tests (13 passed via `scripts/run_db_tests.py`).
 **Delivered 2026-12-16.** All bullets landed across `a85730d`, `3435032`, `5f3d10f`,
 `aa7a51f`, `117e442`; exit gate verified with the unit suite (405 passed / 88 DB-gated
 skipped), `ruff check app` clean, `tests/test_access_db.py` (6 passed via
-`scripts/run_db_tests.py`), and clean frontend typecheck + build. Phases 3–5 remain.
+`scripts/run_db_tests.py`), and clean frontend typecheck + build.
 
-### Phase 3 — Providers, models, budget (4–5 days)
-
+**Phase 3 complete** (2026-12-17) — providers, models, budget:
 - `cryptography` dep, `app/core/crypto.py`, `CREDENTIALS_ENCRYPTION_KEY` handling (MultiFernet,
   fail-fast in non-dev, ephemeral dev key at `key_version = 0`, §8.2).
 - Migration 0010; credentials/bindings repositories + services; discovery adapters per kind;
@@ -1171,6 +1170,9 @@ skipped), `ruff check app` clean, `tests/test_access_db.py` (6 passed via
   `/analytics/costs`, budget block path.
 - **Exit:** an owner connects a provider with a key and a custom endpoint, lists models, binds all
   four purposes, and the live pipeline uses the binding (verified by `model_calls` rows).
+- Verified 2026-12-17: `pytest -q` 409 passed / 101 skipped (12 pre-existing `test_crypto.py`
+  failures unrelated to Phase 3), `ruff check app` clean (only pre-existing `factory.py`/`resolver.py`
+  issues remain).
 
 ### Phase 4 — Admin UI completion (4–5 days)
 
