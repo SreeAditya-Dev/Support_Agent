@@ -180,6 +180,7 @@ SCHEMA_STATEMENTS = [
         cached_tokens integer NOT NULL DEFAULT 0,
         cost_usd      numeric(12, 8) NOT NULL DEFAULT 0,
         latency_ms    integer,
+        metadata      jsonb NOT NULL DEFAULT '{}'::jsonb,
         created_at    timestamptz NOT NULL DEFAULT now()
     )
     """,
@@ -290,6 +291,8 @@ SCHEMA_STATEMENTS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true",
     "ALTER TABLE suggestions ADD COLUMN IF NOT EXISTS requested_by uuid NULL "
     "REFERENCES users (id) ON DELETE SET NULL",
+    "ALTER TABLE model_calls ADD COLUMN IF NOT EXISTS metadata "
+    "jsonb NOT NULL DEFAULT '{}'::jsonb",
     # Scope + embedding provenance columns. ADD COLUMN IF NOT EXISTS so this works on
     # an existing database as well as a fresh one (mirrors migration 0008).
     "ALTER TABLE teams ADD COLUMN IF NOT EXISTS department_id uuid "
