@@ -9,8 +9,6 @@ any custom OpenAI-compatible endpoint.
 
 from __future__ import annotations
 
-from typing import Protocol, TypeVar
-
 from app.providers.anthropic_gen import AnthropicGenerationProvider
 from app.providers.base import (
     DecisionProvider,
@@ -103,10 +101,7 @@ def embedding_provider_for(resolved: ResolvedModel) -> EmbeddingProvider:
     )
 
 
-_T = TypeVar("_T")
-
-
-def as_protocol(adapter: object, protocol: type[_T]) -> _T:
+def as_protocol[T](adapter: object, protocol: type[T]) -> T:
     """Narrow an adapter for type-checkers (runtime is duck-typed by design)."""
     if not isinstance(adapter, protocol):  # pragma: no cover - structural guard
         raise ProviderContractError("Provider adapter does not implement the role protocol")

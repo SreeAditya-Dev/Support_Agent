@@ -1,219 +1,257 @@
-"""Key encryption for provider credentials.
+"""Key encryption for provider credentials (plan §8.2).
 
-Uses Fernet (AES-128-CBC + HMAC-SHA256) with multi-key support for rotation.
-Keys are sourced from CREDENTIALS_ENCRYPTION_KEY (comma-separated urlsafe-base64 32-byte keys).
-The first key encrypts; all keys decrypt.
+Wraps :class:`cryptography.fernet.MultiFernet` with a dedicated key list read
+from ``CREDENTIALS_ENCRYPTION_KEY`` (comma-separated urlsafe-base64 32-byte
+keys). The **first** key encrypts; every key decrypts during rotation.
 
-Non-development with no key → refuse to start.
-Development with no key → ephemeral in-memory key (key_version = 0, lost on restart).
+Never derived from ``secret_key``: rotating the JWT secret must not brick
+stored provider credentials, and the development default is not a secret.
+
+Startup behaviour
+-----------------
+* Non-development with no key -> :class:`CryptoConfigError` (refuse to start).
+* Development with no key -> ephemeral in-memory key, loud warning, rows are
+  tagged ``key_version = 0`` so the UI can say "not persistent across restarts".
+* A credential write with no usable key fails closed (:class:`KeyUnavailableError`).
+
+Key versions
+------------
+The primary key (first in the list) is version ``len(keys)``; older keys in the
+list keep lower versions (they only decrypt). Prepending a new key therefore
+raises the primary version (``[A]`` -> 1, ``[B, A]`` -> 2), so rotation can
+identify rows still encrypted under the previous key. Ephemeral keys are
+version ``0``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from typing import Any
 
 from cryptography.fernet import Fernet, MultiFernet
 
+from app.core.config import Settings, get_settings
+
 logger = logging.getLogger(__name__)
 
+REDACTED = "***"
 
-@dataclass(frozen=True, slots=True)
-class EncryptedData:
-    """Result of encryption."""
+# Substrings that mark a mapping key as key material. Matching is case-insensitive
+# and intentionally broad: a false positive only redacts a harmless field, while a
+# false negative leaks a credential into the audit log or an error message.
+_SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
+    "api_key",
+    "apikey",
+    "secret",
+    "password",
+    "passwd",
+    "token",
+    "authorization",
+    "private_key",
+    "ciphertext",
+)
 
-    ciphertext: str
-    key_version: int
-    fingerprint: str
-    last4: str
+_STARTUP_HELP = (
+    "Generate one with: python -c \"from cryptography.fernet import Fernet; "
+    "print(Fernet.generate_key().decode())\""
+)
+
+
+class CryptoError(Exception):
+    """Base class for credential encryption failures."""
+
+
+class CryptoConfigError(CryptoError):
+    """Encryption key configuration is invalid or missing outside development."""
+
+
+class KeyUnavailableError(CryptoError):
+    """No usable key is available; writes must fail closed (HTTP 503)."""
+
+
+class DecryptionError(CryptoError):
+    """Stored ciphertext could not be decrypted with the configured keys."""
+
+
+def generate_key() -> str:
+    """Return a fresh urlsafe-base64 32-byte Fernet key."""
+    return Fernet.generate_key().decode("ascii")
+
+
+def fingerprint(plaintext: str) -> str:
+    """Stable SHA-256 fingerprint of a secret ("did the key change" checks)."""
+    return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+
+
+def last4(plaintext: str) -> str:
+    """Last four characters for display; short secrets are shown in full."""
+    return plaintext[-4:] if len(plaintext) >= 4 else plaintext
+
+
+def mask_secret(value: object = None) -> str:
+    """Replace any secret value with the redaction marker."""
+    return REDACTED
+
+
+def _is_sensitive_key(key: str) -> bool:
+    lowered = key.lower()
+    if lowered in {"has_key", "last4"}:
+        return False
+    return any(token in lowered for token in _SENSITIVE_KEY_TOKENS)
+
+
+def redact_key_fields(value: Any) -> Any:
+    """Recursively copy a mapping/list replacing sensitive fields with ``***``.
+
+    Used for audit diffs and structured log extras. Plain strings are returned
+    unchanged: callers must pass a mapping built from known field names.
+    """
+    if isinstance(value, Mapping):
+        return {
+            key: (REDACTED if _is_sensitive_key(str(key)) else redact_key_fields(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_key_fields(item) for item in value]
+    return value
 
 
 class KeyManager:
-    """Manages encryption keys with rotation support."""
+    """Multi-key Fernet wrapper with an explicit primary key version."""
 
-    def __init__(self, key_string: str | None, is_dev: bool = False) -> None:
-        """Initialize with comma-separated urlsafe-base64 keys.
-
-        Args:
-            key_string: Comma-separated base64 keys, or None
-            is_dev: If True and key_string is None, generate ephemeral key
-        """
+    def __init__(self, key_string: str | None, *, is_dev: bool = False) -> None:
         self._is_dev = is_dev
         self._ephemeral = False
+        self._keys: list[bytes] = []
 
-        if not key_string:
-            if not is_dev:
-                msg = (
-                    "CREDENTIALS_ENCRYPTION_KEY is required in production. "
-                    "Generate with: python -c 'from cryptography.fernet import Fernet; "
-                    "print(Fernet.generate_key().decode())'"
-                )
-                raise RuntimeError(msg)
-
-            # Development: ephemeral in-memory key (key_version = 0)
+        raw_parts = [part.strip() for part in (key_string or "").split(",") if part.strip()]
+        if raw_parts:
+            self._keys = [self._parse_key(part) for part in raw_parts]
+        elif is_dev:
             self._keys = [Fernet.generate_key()]
             self._ephemeral = True
             logger.warning(
-                "⚠ Using ephemeral encryption key (key_version=0). "
-                "Keys will be lost on restart. Set CREDENTIALS_ENCRYPTION_KEY in production."
+                "CREDENTIALS_ENCRYPTION_KEY is not set; using an ephemeral in-memory key "
+                "(key_version=0). Provider credentials written now will not survive a "
+                "restart. Set CREDENTIALS_ENCRYPTION_KEY (urlsafe-base64 32-byte key)."
             )
         else:
-            # Parse comma-separated keys
-            raw_keys = [k.strip() for k in key_string.split(",")]
-            self._keys = [self._validate_key(k) for k in raw_keys]
-            if not self._keys:
-                msg = "CREDENTIALS_ENCRYPTION_KEY must contain at least one key"
-                raise ValueError(msg)
+            raise CryptoConfigError(
+                "CREDENTIALS_ENCRYPTION_KEY is required outside development; refusing "
+                f"to start. {_STARTUP_HELP}"
+            )
 
-        self._fernet = MultiFernet([Fernet(k) for k in self._keys])
+        self._fernet = MultiFernet([Fernet(key) for key in self._keys])
 
     @staticmethod
-    def _validate_key(key_str: str) -> bytes:
-        """Validate and decode a base64 key."""
+    def _parse_key(raw: str) -> bytes:
         try:
-            key = key_str.encode() if isinstance(key_str, str) else key_str
-            # Fernet.new validates the key format and length (32 bytes)
+            key = raw.encode("ascii")
             Fernet(key)
-            return key
         except Exception as exc:
-            msg = f"Invalid key format (must be urlsafe-base64 32-byte): {exc}"
-            raise ValueError(msg) from exc
-
-    def encrypt(self, plaintext: str) -> EncryptedData:
-        """Encrypt plaintext and return all metadata."""
-        if not plaintext:
-            msg = "Cannot encrypt empty plaintext"
-            raise ValueError(msg)
-
-        plaintext_bytes = plaintext.encode("utf-8")
-        ciphertext_bytes = self._fernet.encrypt(plaintext_bytes)
-        ciphertext = ciphertext_bytes.decode("utf-8")
-
-        # Key version: 0 = ephemeral, 1+ = persistent keys (1-indexed)
-        key_version = 0 if self._ephemeral else 1
-
-        # Fingerprint: SHA-256 of plaintext (for "did the key change" checks)
-        fingerprint = hashlib.sha256(plaintext_bytes).hexdigest()
-
-        # Last 4 characters for display
-        last4 = plaintext[-4:] if len(plaintext) >= 4 else plaintext
-
-        return EncryptedData(
-            ciphertext=ciphertext,
-            key_version=key_version,
-            fingerprint=fingerprint,
-            last4=last4,
-        )
-
-    def decrypt(self, ciphertext: str, key_version: int) -> str:
-        """Decrypt ciphertext with any configured key.
-
-        Args:
-            ciphertext: Fernet token
-            key_version: Version used to encrypt (0 = ephemeral, 1+ = persistent)
-
-        Returns:
-            Decrypted plaintext
-
-        Raises:
-            ValueError: If ciphertext is invalid or no key can decrypt
-        """
-        if not ciphertext:
-            msg = "Cannot decrypt empty ciphertext"
-            raise ValueError(msg)
-
-        # Ephemeral keys (version 0) cannot survive a restart
-        if key_version == 0 and not self._ephemeral:
-            msg = (
-                "Credential was encrypted with an ephemeral key (key_version=0) "
-                "which is no longer available. Re-enter the credential."
-            )
-            raise ValueError(msg)
-
-        try:
-            ciphertext_bytes = ciphertext.encode("utf-8")
-            plaintext_bytes = self._fernet.decrypt(ciphertext_bytes)
-            return plaintext_bytes.decode("utf-8")
-        except Exception as exc:
-            msg = f"Decryption failed: {exc}"
-            raise ValueError(msg) from exc
-
-    def rotate_key(self, old_ciphertext: str, old_version: int) -> EncryptedData:
-        """Decrypt with any key and re-encrypt with the primary key.
-
-        Args:
-            old_ciphertext: Existing ciphertext
-            old_version: Existing key version
-
-        Returns:
-            New encrypted data with updated key_version
-        """
-        plaintext = self.decrypt(old_ciphertext, old_version)
-        return self.encrypt(plaintext)
+            raise CryptoConfigError(
+                "CREDENTIALS_ENCRYPTION_KEY contains an invalid key (each comma-separated "
+                f"entry must be a urlsafe-base64 32-byte key): {exc}"
+            ) from exc
+        return key
 
     @property
     def is_ephemeral(self) -> bool:
-        """True if using an in-memory key that will be lost on restart."""
         return self._ephemeral
 
     @property
     def key_count(self) -> int:
-        """Number of keys configured (for rotation monitoring)."""
         return len(self._keys)
 
+    @property
+    def primary_version(self) -> int:
+        """Version written for new ciphertexts: 0 ephemeral, else len(keys)."""
+        return 0 if self._ephemeral else len(self._keys)
 
-# Global instance, initialized on first import
+    def encrypt(self, plaintext: str) -> tuple[str, int]:
+        """Encrypt under the primary key -> ``(ciphertext, key_version)``."""
+        if not plaintext:
+            raise ValueError("Cannot encrypt empty plaintext")
+        token = self._fernet.encrypt(plaintext.encode("utf-8")).decode("ascii")
+        return token, self.primary_version
+
+    def decrypt(self, ciphertext: str, key_version: int) -> str:
+        """Decrypt with any configured key (primary first, then older keys)."""
+        if not ciphertext:
+            raise DecryptionError("Cannot decrypt empty ciphertext")
+        if key_version == 0 and not self._ephemeral:
+            raise DecryptionError(
+                "Credential was encrypted with an ephemeral development key "
+                "(key_version=0) that is no longer available; re-enter the credential"
+            )
+        try:
+            return self._fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
+        except Exception as exc:
+            raise DecryptionError("Stored credential could not be decrypted") from exc
+
+    def rotate_key(self, ciphertext: str, key_version: int) -> tuple[str, int]:
+        """Decrypt with any key and re-encrypt under the current primary key."""
+        return self.encrypt(self.decrypt(ciphertext, key_version))
+
+
+# --------------------------------------------------------------------------- #
+# module-level manager + plan API
+# --------------------------------------------------------------------------- #
 _key_manager: KeyManager | None = None
 
 
-def get_key_manager() -> KeyManager:
-    """Get or create the global KeyManager.
+def validate_startup(settings: Settings | None = None) -> KeyManager:
+    """Validate key configuration once at application startup.
 
-    Reads CREDENTIALS_ENCRYPTION_KEY from environment.
-    Safe to call multiple times; always returns the same instance.
+    Raises :class:`CryptoConfigError` outside development when the key is
+    missing or malformed. In development without a key, installs the ephemeral
+    key manager with a loud warning.
     """
     global _key_manager
-    if _key_manager is None:
-        key_string = os.getenv("CREDENTIALS_ENCRYPTION_KEY")
-        is_dev = os.getenv("ENVIRONMENT", "development") == "development"
-        _key_manager = KeyManager(key_string, is_dev=is_dev)
+    settings = settings or get_settings()
+    key_string = (settings.credentials_encryption_key or "").strip()
+    if not key_string and not settings.is_dev:
+        raise CryptoConfigError(
+            "CREDENTIALS_ENCRYPTION_KEY is required outside development; refusing to "
+            f"start. {_STARTUP_HELP}"
+        )
+    _key_manager = KeyManager(key_string or None, is_dev=settings.is_dev)
     return _key_manager
 
 
-def encrypt(plaintext: str) -> EncryptedData:
-    """Encrypt plaintext with the primary key.
+def get_key_manager() -> KeyManager:
+    """Return the process-wide key manager, building it from settings on demand."""
+    global _key_manager
+    if _key_manager is None:
+        settings = get_settings()
+        key_string = (settings.credentials_encryption_key or "").strip()
+        if not key_string and not settings.is_dev:
+            raise KeyUnavailableError(
+                "CREDENTIALS_ENCRYPTION_KEY is not configured; credential writes are "
+                "disabled until a key is provided"
+            )
+        _key_manager = KeyManager(key_string or None, is_dev=settings.is_dev)
+    return _key_manager
 
-    Returns:
-        Encrypted data with ciphertext, key_version, fingerprint, last4
 
-    Raises:
-        RuntimeError: If no encryption key is configured in production
-        ValueError: If plaintext is empty
-    """
+def reset_crypto_cache(manager: KeyManager | None = None) -> None:
+    """Drop the cached manager (tests, key rotation, config reload)."""
+    global _key_manager
+    _key_manager = manager
+
+
+def encrypt(plaintext: str) -> tuple[str, int]:
+    """Encrypt ``plaintext`` under the primary key -> ``(ciphertext, key_version)``."""
     return get_key_manager().encrypt(plaintext)
 
 
 def decrypt(ciphertext: str, key_version: int) -> str:
-    """Decrypt ciphertext with any configured key.
-
-    Args:
-        ciphertext: Fernet token
-        key_version: Version used to encrypt
-
-    Returns:
-        Decrypted plaintext
-
-    Raises:
-        ValueError: If decryption fails or ephemeral key is missing
-    """
+    """Decrypt a stored ciphertext using any configured key."""
     return get_key_manager().decrypt(ciphertext, key_version)
 
 
-def fingerprint(plaintext: str) -> str:
-    """Generate SHA-256 fingerprint of plaintext.
-
-    Used for "did the key change" detection without storing plaintext.
-    """
-    return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+def rotate_key(ciphertext: str, key_version: int) -> tuple[str, int]:
+    """Re-encrypt a stored ciphertext under the current primary key."""
+    return get_key_manager().rotate_key(ciphertext, key_version)

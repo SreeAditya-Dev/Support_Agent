@@ -15,6 +15,25 @@ QuestionType = Literal["noul", "choice", "score"]
 
 
 # --------------------------------------------------------------------------- #
+# provider-level errors (plan §8.3 fallback / §8.6 contract)
+# --------------------------------------------------------------------------- #
+class ProviderUnavailableError(RuntimeError):
+    """Transport/timeout/5xx failure — eligible for binding fallback."""
+
+
+class ProviderContractError(RuntimeError):
+    """The provider answered, but not according to the role's contract."""
+
+
+class DecisionContractError(ProviderContractError):
+    """Decision model returned malformed/unvalidated output (never auto-route)."""
+
+
+class EmbeddingContractError(ProviderContractError):
+    """Embedding response has the wrong model id or vector dimensions."""
+
+
+# --------------------------------------------------------------------------- #
 # decision
 # --------------------------------------------------------------------------- #
 @dataclass(slots=True)
@@ -45,6 +64,10 @@ class DecisionResult:
     latency_ms: int
     input_tokens: int
     cost_usd: float
+    # Plan §8.6: native Decisions API -> True; JSON-mode chat model -> False;
+    # fake -> True. Uncalibrated results are capped at the `review` band unless
+    # the org opts into `allow_uncalibrated_auto_route`.
+    calibrated: bool = True
 
 
 class DecisionProvider(Protocol):

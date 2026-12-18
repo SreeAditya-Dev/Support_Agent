@@ -1,11 +1,13 @@
 """Cost ledger — persist one row per model invocation.
 
-Purpose strings: ``routing``, ``embedding``, ``generation``, ``groundedness``.
+Purposes recorded: ``routing``, ``embedding``, ``dedupe``, ``generation``,
+``groundedness`` (``route_preview`` is stateless and is not recorded).
 Callers supply raw token counts and cost; this module only writes the row.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import Decimal
 from uuid import UUID
 
@@ -27,30 +29,12 @@ async def record(
     cached_tokens: int = 0,
     cost_usd: float,
     latency_ms: int | None = None,
+    metadata: Mapping[str, object] | None = None,
 ) -> ModelCall:
     """Insert one model-call ledger row and flush (does not commit).
 
-    Parameters
-    ----------
-    org_id:
-        The tenant that owns the call.  May be ``None`` for bootstrap calls
-        that have no session yet (rare; prefer passing the org id).
-    ticket_id:
-        The ticket that triggered the call.  ``None`` for org-level calls
-        (e.g. a re-index job).
-    purpose:
-        One of ``routing``, ``embedding``, ``generation``, ``groundedness``.
-    provider:
-        The provider name as a short string, e.g. ``anthropic``, ``gemini``,
-        ``nvidia``, ``fake``.
-    model:
-        The model identifier used for the call.
-    input_tokens / output_tokens / cached_tokens:
-        Raw token counts from the provider response.
-    cost_usd:
-        Pre-computed cost in USD (may be 0.0 for fake providers).
-    latency_ms:
-        Wall-clock milliseconds, or ``None`` if not measured.
+    ``metadata`` carries optional provenance such as ``fallback_from`` for a
+    call served by a binding's fallback (plan §8.3).
     """
     call = ModelCall(
         org_id=org_id,
@@ -58,11 +42,12 @@ async def record(
         purpose=purpose,
         provider=provider,
         model=model,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cached_tokens=cached_tokens,
+        input_tokens=max(int(input_tokens), 0),
+        output_tokens=max(int(output_tokens), 0),
+        cached_tokens=max(int(cached_tokens), 0),
         cost_usd=Decimal(str(cost_usd)),
         latency_ms=latency_ms,
+        metadata_=dict(metadata or {}),
     )
     session.add(call)
     await session.flush()

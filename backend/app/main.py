@@ -16,12 +16,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import __version__
 from app.api.v1.router import router as v1_router
 from app.core.config import get_settings
+from app.core.crypto import validate_startup
 from app.core.db import dispose_engine
 from app.core.logging import configure_logging
 from app.core.redis import close_redis
 
 configure_logging()
 settings = get_settings()
+# Fail fast outside development when CREDENTIALS_ENCRYPTION_KEY is missing or
+# malformed; in development without a key this installs an ephemeral key (0).
+validate_startup(settings)
 logger = logging.getLogger(__name__)
 
 

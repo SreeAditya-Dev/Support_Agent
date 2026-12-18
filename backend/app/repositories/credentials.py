@@ -1,23 +1,29 @@
-"""Repository for provider credentials with encrypted key storage.
+"""Repository for provider credentials with encrypted key storage (plan §8.2).
 
-All key material is write-only: encryption happens before INSERT/UPDATE,
-decryption only when calling the provider. GET responses never expose the key.
+All key material is write-only: encryption happens before INSERT/UPDATE and
+decryption only happens inside the resolver / rotation job. Responses are built
+from :class:`ProviderCredential` metadata (``has_key``, ``last4``, ``status``,
+``last_checked_at``) and never include ciphertext or plaintext.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.crypto import EncryptedData, decrypt, encrypt
+from app.core.crypto import (
+    DecryptionError,
+    decrypt,
+    encrypt,
+    fingerprint,
+    last4,
+)
 from app.domain.models import ProviderCredential
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 class CredentialRepository:
@@ -26,14 +32,18 @@ class CredentialRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def list_by_org(self, org_id: uuid.UUID) -> Sequence[ProviderCredential]:
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now(UTC)
+
+    async def list_by_org(self, org_id: uuid.UUID) -> list[ProviderCredential]:
         """List all credentials for an org (keys remain encrypted)."""
         result = await self.db.execute(
             select(ProviderCredential)
             .where(ProviderCredential.org_id == org_id)
-            .order_by(ProviderCredential.created_at.desc())
+            .order_by(ProviderCredential.created_at.desc(), ProviderCredential.label)
         )
-        return result.scalars().all()
+        return list(result.scalars().all())
 
     async def get_by_id(
         self, credential_id: uuid.UUID, org_id: uuid.UUID
@@ -60,6 +70,19 @@ class CredentialRepository:
         )
         return result.scalar_one_or_none()
 
+    def _apply_key(self, credential: ProviderCredential, api_key: str) -> None:
+        ciphertext, key_version = encrypt(api_key)
+        credential.api_key_ciphertext = ciphertext
+        credential.api_key_last4 = last4(api_key)
+        credential.api_key_fingerprint = fingerprint(api_key)
+        credential.key_version = key_version
+
+    def _clear_key(self, credential: ProviderCredential) -> None:
+        credential.api_key_ciphertext = None
+        credential.api_key_last4 = None
+        credential.api_key_fingerprint = None
+        credential.key_version = 1
+
     async def create(
         self,
         *,
@@ -68,43 +91,74 @@ class CredentialRepository:
         label: str,
         base_url: str | None,
         api_key: str | None,
-        extra: dict[str, object] | None = None,
+        extra: Mapping[str, Any] | None = None,
         created_by: uuid.UUID | None = None,
     ) -> ProviderCredential:
-        """Create a new credential with encrypted API key.
-
-        Args:
-            org_id: Organization ID
-            kind: Provider kind (google, anthropic, openai, etc.)
-            label: User-visible label (unique per org+kind)
-            base_url: Custom endpoint (required for openai_compatible)
-            api_key: Plaintext API key (encrypted before storage)
-            extra: Provider-specific flags and configuration
-            created_by: User who created this credential
-
-        Returns:
-            Created credential (api_key_ciphertext is set, plaintext is gone)
-        """
-        # Encrypt the key if provided
-        encrypted: EncryptedData | None = None
-        if api_key:
-            encrypted = encrypt(api_key)
-
+        """Create a new credential with an encrypted API key (if supplied)."""
         credential = ProviderCredential(
             org_id=org_id,
             kind=kind,
             label=label,
             base_url=base_url,
-            api_key_ciphertext=encrypted.ciphertext if encrypted else None,
-            api_key_last4=encrypted.last4 if encrypted else None,
-            api_key_fingerprint=encrypted.fingerprint if encrypted else None,
-            key_version=encrypted.key_version if encrypted else 1,
-            extra=extra or {},
+            extra=dict(extra or {}),
             status="unverified",
             created_by=created_by,
         )
+        if api_key:
+            self._apply_key(credential, api_key)
+        else:
+            endpoint = getattr(credential, "api_key_ciphertext", None)
+            if endpoint is None:
+                credential.api_key_ciphertext = None
+                credential.api_key_last4 = None
+                credential.api_key_fingerprint = None
+                credential.key_version = 1
 
         self.db.add(credential)
+        await self.db.flush()
+        return credential
+
+    async def update(
+        self,
+        credential: ProviderCredential,
+        *,
+        label: str | None = None,
+        base_url: str | None = None,
+        change_base_url: bool = False,
+        api_key: str | None = None,
+        extra: Mapping[str, Any] | None = None,
+        change_extra: bool = False,
+    ) -> ProviderCredential:
+        """Apply PATCH semantics.
+
+        * ``label`` / ``base_url``: ``None`` + ``change_* == False`` leaves the
+          field unchanged; ``change_base_url=True`` stores ``base_url`` (which
+          may be ``None`` to clear).
+        * ``api_key``: ``None`` -> unchanged; ``""`` -> clear the key; any
+          other string -> replace the encrypted key.
+        * Replacing/clearing the key or changing the endpoint resets the
+          verification status to ``unverified`` so a binding cannot be saved
+          against an unverified endpoint.
+        """
+        endpoint_changed = False
+        if label is not None:
+            credential.label = label
+        if change_base_url and base_url != credential.base_url:
+            credential.base_url = base_url
+            endpoint_changed = True
+        if change_extra:
+            credential.extra = dict(extra or {})
+        if api_key is not None:
+            if api_key == "":
+                self._clear_key(credential)
+            else:
+                self._apply_key(credential, api_key)
+            endpoint_changed = True
+        if endpoint_changed:
+            credential.status = "unverified"
+            credential.last_checked_at = None
+            credential.last_error = None
+        credential.updated_at = self._now()
         await self.db.flush()
         return credential
 
@@ -113,19 +167,8 @@ class CredentialRepository:
         credential: ProviderCredential,
         api_key: str,
     ) -> None:
-        """Replace the API key with a new encrypted value.
-
-        Args:
-            credential: Credential to update (must be managed by this session)
-            api_key: New plaintext API key
-        """
-        encrypted = encrypt(api_key)
-        credential.api_key_ciphertext = encrypted.ciphertext
-        credential.api_key_last4 = encrypted.last4
-        credential.api_key_fingerprint = encrypted.fingerprint
-        credential.key_version = encrypted.key_version
-        credential.updated_at = datetime.now(UTC)
-        await self.db.flush()
+        """Replace (or clear, when empty) the API key."""
+        await self.update(credential, api_key=api_key)
 
     async def update_status(
         self,
@@ -134,73 +177,54 @@ class CredentialRepository:
         status: str,
         last_error: str | None = None,
     ) -> None:
-        """Update verification status and error message.
-
-        Args:
-            credential: Credential to update
-            status: New status (unverified, ok, error, disabled)
-            last_error: Error message if status is 'error'
-        """
+        """Update verification status, timestamp and error message."""
         credential.status = status
-        credential.last_checked_at = datetime.now(UTC)
+        credential.last_checked_at = self._now()
         credential.last_error = last_error
-        credential.updated_at = datetime.now(UTC)
+        credential.updated_at = self._now()
         await self.db.flush()
 
     async def update_extra(
         self,
         credential: ProviderCredential,
-        extra: dict[str, object],
+        extra: Mapping[str, Any],
     ) -> None:
-        """Update extra configuration (discovered capabilities, Azure settings, etc.)."""
-        credential.extra = extra
-        credential.updated_at = datetime.now(UTC)
+        """Update capability flags / provider-specific extras."""
+        credential.extra = dict(extra)
+        credential.updated_at = self._now()
         await self.db.flush()
 
     async def delete(self, credential: ProviderCredential) -> None:
-        """Delete a credential.
-
-        Raises:
-            IntegrityError: If a model binding still references this credential
-                (ON DELETE RESTRICT)
-        """
+        """Delete a credential (callers must check referencing bindings first)."""
         await self.db.delete(credential)
         await self.db.flush()
 
     async def decrypt_key(self, credential: ProviderCredential) -> str | None:
-        """Decrypt the API key for use in provider calls.
-
-        Returns:
-            Plaintext API key, or None if no key is stored
-
-        Raises:
-            ValueError: If decryption fails (wrong key, corrupted data, ephemeral key lost)
-        """
+        """Decrypt the API key for a provider call; ``None`` when no key is stored."""
         if not credential.api_key_ciphertext:
             return None
         return decrypt(credential.api_key_ciphertext, credential.key_version)
 
     async def rotate_all_keys(self, org_id: uuid.UUID) -> int:
-        """Re-encrypt every credential under the new primary key.
+        """Re-encrypt every credential in the org under the current primary key.
 
-        Returns:
-            Number of credentials re-encrypted
-
-        Note:
-            This is called by POST /admin/providers/rotate-keys after the
-            CREDENTIALS_ENCRYPTION_KEY env var is updated with a new primary key.
+        Returns the number of credentials re-encrypted. Raises
+        :class:`DecryptionError` if a stored credential cannot be decrypted
+        with any configured key (the transaction rolls back; nothing is lost).
         """
         credentials = await self.list_by_org(org_id)
         rotated = 0
-
         for cred in credentials:
             if not cred.api_key_ciphertext:
                 continue
-
-            # Decrypt with any old key, re-encrypt with the primary
-            plaintext = await self.decrypt_key(cred)
-            if plaintext:
-                await self.update_key(cred, plaintext)
-                rotated += 1
-
+            try:
+                plaintext = decrypt(cred.api_key_ciphertext, cred.key_version)
+            except DecryptionError as exc:
+                raise DecryptionError(
+                    f"Credential {cred.id} could not be decrypted with the configured keys"
+                ) from exc
+            self._apply_key(cred, plaintext)
+            cred.updated_at = self._now()
+            rotated += 1
+        await self.db.flush()
         return rotated

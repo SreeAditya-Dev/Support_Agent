@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.providers.resolver import ResolvedModel, bump_config_version, resolve, reset_resolver_cache
+from app.providers.resolver import ResolvedModel, bump_config_version, reset_resolver_cache, resolve
 
 
 class ModelResolver:

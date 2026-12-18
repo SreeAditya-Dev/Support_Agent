@@ -1,15 +1,19 @@
-"""USD price table for the models this app calls.
+"""USD price table for the models this app calls (plan §8.7).
 
 Prices are per **one million tokens** from each provider's public price list.
-Unknown models price at zero so a newly wired adapter never invents spend;
-add the row in the same change that flips that provider to `live`.
+Unknown models price at zero in the code table; a binding may carry a
+per-binding override (``model_bindings.input_price_per_mtok`` /
+``output_price_per_mtok``) for BYO models. ``estimate_cost`` prefers the
+override, then :data:`PRICES`, and otherwise returns ``0.0``.
 
 The ledger (`app/repositories/model_calls.py`) stores whatever cost the
-provider reports, so every provider must price its own result here.
+provider reports, so every provider must price its own result here or through
+the binding override.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 
@@ -34,29 +38,67 @@ PRICES: dict[str, ModelPrice] = {
 }
 
 
+def binding_price(
+    model: str,
+    *,
+    input_price_per_mtok: object | None = None,
+    output_price_per_mtok: object | None = None,
+) -> ModelPrice | None:
+    """Resolve the effective price for a model + optional binding override.
+
+    Returns ``None`` when neither an override nor a code-table row exists
+    ("no price configured"). A zero-valued override is still a configured
+    price and is returned as such.
+    """
+    if input_price_per_mtok is not None or output_price_per_mtok is not None:
+        return ModelPrice(
+            input_per_mtok=float(input_price_per_mtok or 0),
+            output_per_mtok=float(output_price_per_mtok or 0),
+        )
+    return PRICES.get(model)
+
+
+def is_priced(model: str, price: ModelPrice | None) -> bool:
+    """True when the model has an override or a code-table row."""
+    return price is not None or model in PRICES
+
+
 def estimate_cost(
     model: str,
     input_tokens: int,
     output_tokens: int,
     *,
+    price: ModelPrice | None = None,
     price_override: ModelPrice | None = None,
 ) -> float:
-    """Return the USD cost of one call, or 0.0 for an unpriced model.
+    """Return the USD cost of one call, or 0.0 for an unconfigured model.
 
     Args:
-        model: Model identifier
-        input_tokens: Input token count
-        output_tokens: Output token count
-        price_override: Optional per-binding price override (from model_bindings table)
-
-    Returns:
-        Cost in USD, or 0.0 if no price is configured
+        model: Model identifier.
+        input_tokens: Input token count.
+        output_tokens: Output token count.
+        price: Optional per-binding price; preferred over the code table.
+        price_override: Backwards-compatible alias for ``price``.
     """
-    price = price_override or PRICES.get(model)
-    if price is None:
+    chosen = price if price is not None else price_override
+    if chosen is None:
+        chosen = PRICES.get(model)
+    if chosen is None:
         return 0.0
     billed_in = max(input_tokens, 0)
     billed_out = max(output_tokens, 0)
     return (
-        billed_in * price.input_per_mtok + billed_out * price.output_per_mtok
+        billed_in * chosen.input_per_mtok + billed_out * chosen.output_per_mtok
     ) / 1_000_000
+
+
+def price_from_mapping(mapping: Mapping[str, object] | None) -> ModelPrice | None:
+    """Parse a ``{"input_per_mtok": ..., "output_per_mtok": ...}`` mapping."""
+    if not mapping:
+        return None
+    if "input_per_mtok" not in mapping and "output_per_mtok" not in mapping:
+        return None
+    return ModelPrice(
+        input_per_mtok=float(mapping.get("input_per_mtok") or 0),
+        output_per_mtok=float(mapping.get("output_per_mtok") or 0),
+    )

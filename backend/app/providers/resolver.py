@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Literal, TypeVar
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -218,7 +218,8 @@ def _decrypt_credential(credential: ProviderCredential) -> tuple[str, bool]:
         return decrypt(credential.api_key_ciphertext, credential.key_version), True
     except CryptoError:
         logger.warning(
-            "credential %s could not be decrypted (key_version=%s); treating binding as unavailable",
+            "credential %s could not be decrypted (key_version=%s); "
+            "treating binding as unavailable",
             credential.id,
             credential.key_version,
         )
@@ -334,13 +335,10 @@ def _resolve_fake(purpose: Purpose) -> ResolvedModel:
     )
 
 
-_T = TypeVar("_T")
-
-
-async def call_with_fallback(
+async def call_with_fallback[T](
     primary: ResolvedModel,
-    call: Callable[[ResolvedModel], Awaitable[_T]],
-) -> tuple[_T, ResolvedModel, dict[str, object]]:
+    call: Callable[[ResolvedModel], Awaitable[T]],
+) -> tuple[T, ResolvedModel, dict[str, object]]:
     """Run ``call`` against ``primary``; on unavailable use ``primary.fallback``.
 
     Returns ``(result, model_that_ran, metadata)`` where ``metadata`` carries
