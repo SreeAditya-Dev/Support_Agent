@@ -51,17 +51,6 @@ async def _count(db: AsyncSession, statement: Select[tuple[int]]) -> int:
     return int(result.scalar() or 0)
 
 
-def _binding_priced(
-    model_id: str, input_price: float | None, output_price: float | None
-) -> bool:
-    price = pricing.binding_price(
-        model_id,
-        input_price_per_mtok=input_price,
-        output_price_per_mtok=output_price,
-    )
-    return pricing.is_priced(model_id, price)
-
-
 @router.get("/overview", response_model=OverviewRead)
 async def overview(subject: OrgAdmin, db: DbSession) -> OverviewRead:
     org_id = subject_org_id(subject)
@@ -72,13 +61,7 @@ async def overview(subject: OrgAdmin, db: DbSession) -> OverviewRead:
     service = ProviderConfigService(db)
     bindings = await service.list_bindings(org_id)
     budget = OverviewBudget(**await service.budget_status(org_id))
-    budget.unpriced_bindings = sum(
-        1
-        for binding in bindings
-        if not _binding_priced(
-            binding.model_id, binding.input_price_per_mtok, binding.output_price_per_mtok
-        )
-    )
+    budget.unpriced_bindings = sum(1 for binding in bindings if not binding.priced)
 
     counts = OverviewCounts(
         people=await _count(

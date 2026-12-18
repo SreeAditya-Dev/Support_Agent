@@ -907,6 +907,10 @@ class ModelBindingRead(BaseModel):
     active: bool
     credential: ProviderCredentialRead | None = None
     updated_at: datetime
+    #: True when an override or the code price table prices this model (§8.7).
+    priced: bool = True
+    #: False for decision/groundedness on chat models (plan §8.6).
+    calibrated: bool = True
 
 
 class ModelBindingUpsert(BaseModel):

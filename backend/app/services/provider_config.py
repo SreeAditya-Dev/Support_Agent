@@ -42,6 +42,7 @@ from app.providers.resolver import ResolvedModel, resolve
 from app.repositories import audit as audit_repo
 from app.repositories import bindings as bindings_repo
 from app.repositories import credentials as credentials_repo
+from app.services import pricing
 from app.services.budget import BudgetService
 
 logger = logging.getLogger(__name__)
@@ -723,28 +724,7 @@ class ProviderConfigService:
         result: list[ModelBindingRead] = []
         for binding in rows:
             credential = await self.cred_repo.get_by_id(binding.credential_id, org_id)
-            result.append(
-                ModelBindingRead(
-                    purpose=binding.purpose,  # type: ignore[arg-type]
-                    model_id=binding.model_id,
-                    params=binding.params or {},
-                    fallback_purpose=None,
-                    fallback_model_id=binding.fallback_model_id,
-                    input_price_per_mtok=(
-                        float(binding.input_price_per_mtok)
-                        if binding.input_price_per_mtok is not None
-                        else None
-                    ),
-                    output_price_per_mtok=(
-                        float(binding.output_price_per_mtok)
-                        if binding.output_price_per_mtok is not None
-                        else None
-                    ),
-                    active=binding.active,
-                    credential=self._credential_read(credential) if credential else None,
-                    updated_at=binding.updated_at,
-                )
-            )
+            result.append(self._binding_read(binding, credential))
         return result
 
     async def upsert_binding(
@@ -793,26 +773,7 @@ class ProviderConfigService:
             after={"purpose": purpose, "model_id": model_id},
         )
         credential = await self.cred_repo.get_by_id(binding.credential_id, org_id)
-        return ModelBindingRead(
-            purpose=binding.purpose,  # type: ignore[arg-type]
-            model_id=binding.model_id,
-            params=binding.params or {},
-            fallback_purpose=None,
-            fallback_model_id=binding.fallback_model_id,
-            input_price_per_mtok=(
-                float(binding.input_price_per_mtok)
-                if binding.input_price_per_mtok is not None
-                else None
-            ),
-            output_price_per_mtok=(
-                float(binding.output_price_per_mtok)
-                if binding.output_price_per_mtok is not None
-                else None
-            ),
-            active=binding.active,
-            credential=self._credential_read(credential) if credential else None,
-            updated_at=binding.updated_at,
-        )
+        return self._binding_read(binding, credential)
 
     async def delete_binding(self, org_id: UUID, actor_id: UUID | None, purpose: str) -> bool:
         binding = await self.bind_repo.get_by_purpose(org_id, purpose)
@@ -932,6 +893,44 @@ class ProviderConfigService:
         }
 
     # -- helpers -----------------------------------------------------------
+
+    @classmethod
+    def _binding_read(
+        cls, binding: Any, credential: ProviderCredential | None
+    ) -> ModelBindingRead:
+        purpose = binding.purpose
+        price = pricing.binding_price(
+            binding.model_id,
+            input_price_per_mtok=binding.input_price_per_mtok,
+            output_price_per_mtok=binding.output_price_per_mtok,
+        )
+        # Native Gemini decisions are calibrated; chat models in JSON mode are not
+        # (plan §8.6). Generation/embedding carry no calibration contract.
+        calibrated = True
+        if str(purpose) in ("decision", "groundedness"):
+            calibrated = credential is not None and credential.kind == "google"
+        return ModelBindingRead(
+            purpose=purpose,  # type: ignore[arg-type]
+            model_id=binding.model_id,
+            params=binding.params or {},
+            fallback_purpose=None,
+            fallback_model_id=binding.fallback_model_id,
+            input_price_per_mtok=(
+                float(binding.input_price_per_mtok)
+                if binding.input_price_per_mtok is not None
+                else None
+            ),
+            output_price_per_mtok=(
+                float(binding.output_price_per_mtok)
+                if binding.output_price_per_mtok is not None
+                else None
+            ),
+            active=binding.active,
+            credential=cls._credential_read(credential) if credential else None,
+            updated_at=binding.updated_at,
+            priced=pricing.is_priced(binding.model_id, price),
+            calibrated=calibrated,
+        )
 
     @staticmethod
     def _credential_read(row: ProviderCredential) -> ProviderCredentialRead:
