@@ -31,6 +31,7 @@ from app.domain.schemas import (
     KbDocumentStatus,
     KbIngestRequest,
     KbIngestResponse,
+    KbReindexAllResponse,
     KbReindexResponse,
     KbSearchHit,
     KbSearchRequest,
@@ -45,6 +46,9 @@ router = APIRouter(prefix="/kb", tags=["knowledge-base"])
 
 #: Callers holding `kb:read`; the handler also needs the `Subject` for ABAC.
 ReadOnly = Annotated[policy.Subject, Depends(require_capability(policy.KB_READ))]
+
+#: Reindex-all touches every department's documents, so it is owner-only (§8.5).
+OrgOnly = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_ORG))]
 
 #: Returned text per hit on `POST /kb/search`. The endpoint is a retrieval
 #: debugging surface; answer generation reads full chunks from the service.
@@ -287,6 +291,42 @@ async def reindex_document(
         chunk_count=result.chunk_count,
         embedding_model=result.embedding_model,
         dimensions=get_settings().embedding_dimensions,
+    )
+
+
+@router.post("/documents/reindex-all", response_model=KbReindexAllResponse)
+async def reindex_all_documents(
+    subject: OrgOnly,
+    db: DbSession,
+) -> KbReindexAllResponse:
+    """Re-embed every ready document with the active embedding binding (§8.5).
+
+    Reuses the per-document path: stored chunks are re-embedded in place, no
+    re-parsing. One failing document does not stop the rest; the response
+    carries the failure count so the UI can say so.
+    """
+    org_id = subject_org_id(subject)
+    rows = await kb_repo.list_documents(db, org_id=org_id, status="ready", limit=500)
+    documents = 0
+    chunks = 0
+    failed = 0
+    embedding_model: str | None = None
+    for document, _chunk_count in rows:
+        try:
+            result = await ingestion.reindex_document(
+                db, org_id=org_id, document_id=document.id
+            )
+        except ingestion.IngestionError:
+            failed += 1
+            continue
+        documents += 1
+        chunks += result.chunk_count
+        embedding_model = result.embedding_model
+    return KbReindexAllResponse(
+        documents=documents,
+        chunks=chunks,
+        embedding_model=embedding_model,
+        failed=failed,
     )
 
 

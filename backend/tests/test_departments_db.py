@@ -371,7 +371,7 @@ async def test_admin_mutations_write_audit_rows(api: ClientFactory) -> None:
     env = await scoped_org(api, org_name="Audit Co", slug="audit")
     owner, alpha = env["owner"], env["alpha"]
 
-    entries = (await owner.get("/api/v1/admin/audit")).json()
+    entries = (await owner.get("/api/v1/admin/audit")).json()["items"]
     actions = {entry["action"] for entry in entries}
     assert "department.created" in actions
     assert "department.members_set" in actions

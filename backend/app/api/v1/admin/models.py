@@ -47,7 +47,7 @@ from app.services.provider_config import ProviderConfigService
 # Module-level Query() singletons to avoid B008 (function call in default arg)
 _QUERY_NONE = Query(None)
 
-router = APIRouter(prefix="/models", tags=["admin"])
+router = APIRouter(tags=["admin"])
 
 
 def _service(db: DbSession) -> ProviderConfigService:

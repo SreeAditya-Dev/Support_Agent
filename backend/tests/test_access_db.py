@@ -221,7 +221,7 @@ async def test_roles_seeded_owner_immutable_and_reset(api_pair: ApiPair) -> None
         await owner.get(
             "/api/v1/admin/audit", params={"action": "access.updated", "entity": "role_preset"}
         )
-    ).json()
+    ).json()["items"]
     assert len(audit) == 1
     assert audit[0]["before"]["role"] == "agent"
     assert audit[0]["after"]["capabilities"] == ["kb:read", "ticket:view"]
@@ -495,7 +495,7 @@ async def test_profile_roundtrip_validation_and_audit(api_pair: ApiPair) -> None
         await owner.get(
             "/api/v1/admin/audit", params={"action": "access.updated", "entity": "user"}
         )
-    ).json()
+    ).json()["items"]
     assert len(access_rows) == 1
     assert access_rows[0]["entity_id"] == agent_id
     assert set(access_rows[0]["after"]) >= {"departments", "overrides", "notes"}
@@ -503,7 +503,7 @@ async def test_profile_roundtrip_validation_and_audit(api_pair: ApiPair) -> None
         await owner.get(
             "/api/v1/admin/audit", params={"action": "user.updated", "entity": "user"}
         )
-    ).json()
+    ).json()["items"]
     assert [row["entity_id"] for row in user_rows] == [agent_id]
     assert user_rows[0]["before"]["name"] == "Teammate"
     assert user_rows[0]["after"]["name"] == "Renamed"

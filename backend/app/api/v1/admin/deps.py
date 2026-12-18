@@ -18,3 +18,5 @@ AccessAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_
 RoutingAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_ROUTING))]
 AuditReader = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_AUDIT))]
 ModelsAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_MODELS))]
+#: Owner-level screens that read across every admin area (overview, reindex-all).
+OrgAdmin = Annotated[policy.Subject, Depends(require_capability(policy.ADMIN_ORG))]

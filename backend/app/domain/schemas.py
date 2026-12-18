@@ -186,6 +186,15 @@ class KbReindexResponse(BaseModel):
     dimensions: int
 
 
+class KbReindexAllResponse(BaseModel):
+    """Result of re-embedding every ready document (§8.5)."""
+
+    documents: int
+    chunks: int
+    embedding_model: str | None = None
+    failed: int = 0
+
+
 class KbSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
     top_k: int = Field(default=8, ge=1, le=50)
@@ -502,16 +511,30 @@ class DepartmentMembersUpdate(BaseModel):
 # audit
 # --------------------------------------------------------------------------- #
 class AuditLogRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    """One audit row, already redacted at write time.
+
+    Built field-by-field (never ``from_attributes``): the ORM attribute is
+    ``metadata_`` because ``metadata`` is SQLAlchemy's declarative namespace.
+    """
 
     id: UUID
+    org_id: UUID
     actor_id: UUID | None
+    actor_name: str | None = None
     action: str
     entity: str
     entity_id: UUID | None
     before: dict[str, object] | None
     after: dict[str, object] | None
+    metadata: dict[str, object] = Field(default_factory=dict)
     created_at: datetime
+
+
+class AuditPage(BaseModel):
+    """Cursor page; ``next_cursor`` is opaque and absent on the last page."""
+
+    items: list[AuditLogRead]
+    next_cursor: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -925,4 +948,46 @@ class BudgetStatusRead(BaseModel):
     mode: str
     exceeded: bool
     warning: bool
+
+
+# --------------------------------------------------------------------------- #
+# admin overview + usage (plan §10.2, §8.7)
+# --------------------------------------------------------------------------- #
+class OverviewBudget(BudgetStatusRead):
+    """Budget status plus the count of bindings with no price (§8.7)."""
+
+    unpriced_bindings: int = 0
+
+
+class OverviewCounts(BaseModel):
+    people: int
+    departments: int
+    teams: int
+    documents: int
+
+
+class OverviewRead(BaseModel):
+    org: OrganizationRead
+    budget: OverviewBudget
+    bindings: list[ModelBindingRead]
+    counts: OverviewCounts
+    recent_audit: list[AuditLogRead]
+
+
+class UsageLine(BaseModel):
+    purpose: str
+    model: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    #: False when neither a binding override nor the code table prices this model.
+    priced: bool
+
+
+class UsageRead(BaseModel):
+    since: datetime
+    total_usd: float
+    unpriced_calls: int
+    lines: list[UsageLine]
 

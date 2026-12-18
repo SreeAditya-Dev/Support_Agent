@@ -13,10 +13,11 @@ render in the audit screen without paging tricks.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models import AuditLog
@@ -67,16 +68,37 @@ async def list_entries(
     org_id: UUID,
     action: str | None = None,
     entity: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
     limit: int = 50,
+    cursor: tuple[datetime, UUID] | None = None,
 ) -> list[AuditLog]:
+    """Newest-first page; fetches ``limit + 1`` rows so the caller can tell
+    whether another page exists without a second query.
+
+    ``cursor`` is the ``(created_at, id)`` of the last row already shown, which
+    keeps ties on identical timestamps from repeating or skipping rows.
+    """
     statement = (
         select(AuditLog)
         .where(AuditLog.org_id == org_id)
-        .order_by(AuditLog.created_at.desc())
-        .limit(limit)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(limit + 1)
     )
     if action is not None:
         statement = statement.where(AuditLog.action == action)
     if entity is not None:
         statement = statement.where(AuditLog.entity == entity)
+    if since is not None:
+        statement = statement.where(AuditLog.created_at >= since)
+    if until is not None:
+        statement = statement.where(AuditLog.created_at <= until)
+    if cursor is not None:
+        created_at, entry_id = cursor
+        statement = statement.where(
+            or_(
+                AuditLog.created_at < created_at,
+                and_(AuditLog.created_at == created_at, AuditLog.id < entry_id),
+            )
+        )
     return list(await session.scalars(statement))
