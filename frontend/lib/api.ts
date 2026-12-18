@@ -149,6 +149,7 @@ export type Team = {
   description: string;
   keywords: string[];
   active: boolean;
+  department_id: string | null;
 };
 
 export type RegisterInput = {
@@ -536,6 +537,20 @@ export function ingestKbUrl(input: KbUrlIngestInput) {
 
 export function reindexKbDocument(documentId: string) {
   return request<KbReindexResult>(`/api/v1/kb/documents/${documentId}/reindex`, {
+    method: "POST",
+  });
+}
+
+/** `POST /kb/documents/reindex-all` — owner-only (§8.5). */
+export type KbReindexAllResult = {
+  documents: number;
+  chunks: number;
+  embedding_model: string | null;
+  failed: number;
+};
+
+export function reindexAllKb() {
+  return request<KbReindexAllResult>("/api/v1/kb/documents/reindex-all", {
     method: "POST",
   });
 }
@@ -1165,4 +1180,403 @@ export function listAdminDepartments() {
   return request<DepartmentNode[]>(
     "/api/v1/admin/departments?include_inactive=true",
   );
+}
+
+export type DepartmentCreateInput = {
+  name: string;
+  parent_id?: string | null;
+  description?: string;
+  active?: boolean;
+};
+
+export type DepartmentUpdateInput = {
+  name?: string;
+  parent_id?: string | null;
+  description?: string;
+  active?: boolean;
+};
+
+export type DepartmentMember = {
+  user_id: string;
+  is_lead: boolean;
+  name: string;
+  email: string;
+  role: UserRole;
+};
+
+export function createDepartment(input: DepartmentCreateInput) {
+  return request<DepartmentNode>("/api/v1/admin/departments", {
+    method: "POST",
+    body: {
+      name: input.name,
+      parent_id: input.parent_id ?? null,
+      description: input.description ?? "",
+      active: input.active ?? true,
+    },
+  });
+}
+
+export function updateDepartment(
+  departmentId: string,
+  input: DepartmentUpdateInput,
+) {
+  return request<DepartmentNode>(`/api/v1/admin/departments/${departmentId}`, {
+    method: "PATCH",
+    body: input,
+  });
+}
+
+export function deleteDepartment(departmentId: string) {
+  return request<void>(`/api/v1/admin/departments/${departmentId}`, {
+    method: "DELETE",
+  });
+}
+
+export function listDepartmentMembers(departmentId: string) {
+  return request<DepartmentMember[]>(
+    `/api/v1/admin/departments/${departmentId}/members`,
+  );
+}
+
+export function replaceDepartmentMembers(
+  departmentId: string,
+  members: Array<{ user_id: string; is_lead: boolean }>,
+) {
+  return request<DepartmentMember[]>(
+    `/api/v1/admin/departments/${departmentId}/members`,
+    {
+      method: "PUT",
+      body: { members },
+    },
+  );
+}
+
+// --------------------------------------------------------------------------- //
+// Phase 4 - Routing teams (admin), Providers, Models, Bindings, Usage, Audit
+// --------------------------------------------------------------------------- //
+
+export type TeamInput = {
+  name: string;
+  description?: string;
+  keywords?: string[];
+  active?: boolean;
+  department_id?: string | null;
+};
+
+export type TeamUpdateInput = Partial<TeamInput>;
+
+export function listAdminTeams(includeInactive = true) {
+  const query = includeInactive ? "?include_inactive=true" : "";
+  return request<Team[]>(`/api/v1/admin/teams${query}`);
+}
+
+export function createTeam(input: TeamInput) {
+  return request<Team>("/api/v1/admin/teams", {
+    method: "POST",
+    body: {
+      name: input.name,
+      description: input.description ?? "",
+      keywords: input.keywords ?? [],
+      active: input.active ?? true,
+      department_id: input.department_id ?? null,
+    },
+  });
+}
+
+export function updateTeam(teamId: string, patch: TeamUpdateInput) {
+  return request<Team>(`/api/v1/admin/teams/${teamId}`, {
+    method: "PATCH",
+    body: patch,
+  });
+}
+
+export type ProviderKind =
+  | "google"
+  | "anthropic"
+  | "openai"
+  | "nvidia"
+  | "azure_openai"
+  | "openai_compatible";
+
+export type ProviderStatus = "unverified" | "ok" | "error" | "disabled";
+
+export type ProviderCredential = {
+  id: string;
+  org_id: string;
+  kind: ProviderKind;
+  label: string;
+  base_url: string | null;
+  has_key: boolean;
+  last4: string | null;
+  fingerprint: string | null;
+  key_version: number;
+  status: ProviderStatus;
+  last_checked_at: string | null;
+  last_error: string | null;
+  extra: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ModelPurpose =
+  | "decision"
+  | "generation"
+  | "embedding"
+  | "groundedness";
+
+export type ModelOptionSource = "discovered" | "catalog" | "manual";
+
+export type ModelOption = {
+  id: string;
+  label: string;
+  purposes: ModelPurpose[];
+  source: ModelOptionSource;
+  context_window: number | null;
+  dimensions: number | null;
+};
+
+export type ModelBinding = {
+  purpose: ModelPurpose;
+  model_id: string;
+  params: Record<string, unknown>;
+  fallback_purpose: string | null;
+  fallback_model_id: string | null;
+  input_price_per_mtok: number | null;
+  output_price_per_mtok: number | null;
+  active: boolean;
+  credential: ProviderCredential | null;
+  updated_at: string;
+  /** True when an override or the code price table prices this model. */
+  priced: boolean;
+  /** False for decision/groundedness on chat models (§8.6). */
+  calibrated: boolean;
+};
+
+export type BudgetState = {
+  limit_usd: number;
+  spent_usd: number;
+  remaining_usd: number;
+  percent_used: number;
+  mode: string;
+  exceeded: boolean;
+  warning: boolean;
+};
+
+export type OverviewBudget = BudgetState & {
+  unpriced_bindings: number;
+};
+
+export type OrgCounts = {
+  people: number;
+  departments: number;
+  teams: number;
+  documents: number;
+};
+
+export type AuditEntry = {
+  id: string;
+  org_id: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  action: string;
+  entity: string;
+  entity_id: string | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
+
+export type AuditPage = {
+  items: AuditEntry[];
+  next_cursor: string | null;
+};
+
+export type OverviewData = {
+  org: Organization;
+  budget: OverviewBudget;
+  bindings: ModelBinding[];
+  counts: OrgCounts;
+  recent_audit: AuditEntry[];
+};
+
+export type UsageLine = {
+  purpose: string;
+  model: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  priced: boolean;
+};
+
+export type UsageData = {
+  since: string;
+  total_usd: number;
+  unpriced_calls: number;
+  lines: UsageLine[];
+};
+
+export type ProviderCredentialInput = {
+  kind: ProviderKind;
+  label: string;
+  base_url?: string | null;
+  api_key?: string | null;
+};
+
+export type ProviderCredentialUpdate = {
+  label?: string;
+  base_url?: string | null;
+  /** Required to actually write `base_url` (including clearing it with null). */
+  change_base_url?: boolean;
+  /** null = unchanged, "" = clear, otherwise replace. */
+  api_key?: string | null;
+};
+
+export type BindingInput = {
+  credential_id: string;
+  model_id: string;
+  params?: Record<string, unknown>;
+  fallback_credential_id?: string | null;
+  fallback_model_id?: string | null;
+  input_price_per_mtok?: number | null;
+  output_price_per_mtok?: number | null;
+};
+
+export type ModelBindingTestResult = {
+  purpose: ModelPurpose;
+  model_id: string;
+  provider: string;
+  passed: boolean;
+  latency_ms: number;
+  detail: string | null;
+  dimensions: number | null;
+  model_id_returned: string | null;
+};
+
+export type EmbeddingImpact = {
+  documents: number;
+  tickets: number;
+  old_model: string | null;
+  active_model: string | null;
+};
+
+// Admin API functions
+export function getOverview() {
+  return request<OverviewData>("/api/v1/admin/overview");
+}
+
+export function getUsage() {
+  return request<UsageData>("/api/v1/admin/usage");
+}
+
+export function getBudget() {
+  return request<BudgetState>("/api/v1/admin/budget");
+}
+
+export function listProviders() {
+  return request<ProviderCredential[]>("/api/v1/admin/providers");
+}
+
+export function createProvider(input: ProviderCredentialInput) {
+  return request<ProviderCredential>("/api/v1/admin/providers", {
+    method: "POST",
+    body: {
+      kind: input.kind,
+      label: input.label,
+      base_url: input.base_url ?? null,
+      api_key: input.api_key ?? null,
+    },
+  });
+}
+
+export function updateProvider(
+  id: string,
+  input: ProviderCredentialUpdate,
+) {
+  return request<ProviderCredential>(`/api/v1/admin/providers/${id}`, {
+    method: "PATCH",
+    body: input,
+  });
+}
+
+export function deleteProvider(id: string) {
+  return request<void>(`/api/v1/admin/providers/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export function verifyProvider(id: string) {
+  return request<ProviderCredential>(`/api/v1/admin/providers/${id}/verify`, {
+    method: "POST",
+  });
+}
+
+export function rotateProviderKeys() {
+  return request<{ rotated: number }>("/api/v1/admin/providers/rotate-keys", {
+    method: "POST",
+  });
+}
+
+export function listModels(
+  credentialId: string,
+  purpose?: ModelPurpose,
+  query?: string,
+) {
+  const qs = buildQuery({ purpose, q: query });
+  return request<ModelOption[]>(
+    `/api/v1/admin/providers/${credentialId}/models${qs}`,
+  );
+}
+
+export function getModelCatalog(purpose?: ModelPurpose, query?: string) {
+  const qs = buildQuery({ purpose, q: query });
+  return request<ModelOption[]>(`/api/v1/admin/model-catalog${qs}`);
+}
+
+export function listBindings() {
+  return request<ModelBinding[]>("/api/v1/admin/model-bindings");
+}
+
+export function updateBinding(purpose: ModelPurpose, input: BindingInput) {
+  return request<ModelBinding>(`/api/v1/admin/model-bindings/${purpose}`, {
+    method: "PUT",
+    body: { purpose, ...input },
+  });
+}
+
+export function deleteBinding(purpose: ModelPurpose) {
+  return request<void>(`/api/v1/admin/model-bindings/${purpose}`, {
+    method: "DELETE",
+  });
+}
+
+export function testBinding(purpose: ModelPurpose) {
+  return request<ModelBindingTestResult>(
+    `/api/v1/admin/model-bindings/${purpose}/test`,
+    { method: "POST" },
+  );
+}
+
+export function getEmbeddingImpact() {
+  return request<EmbeddingImpact>("/api/v1/admin/model-bindings/embedding/impact");
+}
+
+export function listAudit(params: {
+  action?: string;
+  entity?: string;
+  since?: string;
+  until?: string;
+  cursor?: string;
+  limit?: number;
+} = {}) {
+  const qs = buildQuery({
+    action: params.action,
+    entity: params.entity,
+    since: params.since,
+    until: params.until,
+    cursor: params.cursor,
+    limit: params.limit,
+  });
+  return request<AuditPage>(`/api/v1/admin/audit${qs}`);
 }
