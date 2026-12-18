@@ -305,7 +305,8 @@ def main() -> int:
         checks = {
             "page renders": page.status_code == 200 and "TriageDesk" in page.text,
             "login page renders": login_page.status_code == 200
-            and "Create organization" in login_page.text,
+            and "Sign in" in login_page.text
+            and "TriageDesk" in login_page.text,
             "api url baked into bundle": any(
                 "localhost:8000" in chunk.read_text(encoding="utf-8", errors="ignore")
                 for chunk in (FRONTEND_DIR / ".next" / "static" / "chunks").rglob("*.js")
