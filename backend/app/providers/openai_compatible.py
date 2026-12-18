@@ -13,7 +13,7 @@ on providers that don't recognize them.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import httpx
 
@@ -24,10 +24,7 @@ from app.providers.base import (
     EmbeddingResult,
     GenerationResult,
 )
-from app.services.pricing import estimate_cost
-
-if TYPE_CHECKING:
-    pass
+from app.services.pricing import ModelPrice, estimate_cost
 
 
 class OpenAICompatibleProvider:
@@ -38,8 +35,11 @@ class OpenAICompatibleProvider:
         *,
         base_url: str,
         api_key: str,
-        model: str,
+        model_id: str,
+        kind: str = "openai_compatible",
+        params: dict[str, object] | None = None,
         extra: dict[str, object] | None = None,
+        price: ModelPrice | None = None,
         timeout: int = 30,
     ) -> None:
         """Initialize provider.
@@ -47,21 +47,45 @@ class OpenAICompatibleProvider:
         Args:
             base_url: API base URL (e.g., https://api.openai.com/v1)
             api_key: Bearer token
-            model: Model identifier
+            model_id: Model identifier
+            kind: Provider kind (openai/nvidia/azure_openai/openai_compatible)
+            params: Per-binding model parameters (temperature, max_tokens)
             extra: Provider-specific flags (supports_dimensions, etc.)
+            price: Per-binding price override
             timeout: Request timeout in seconds
         """
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self.model = model
+        self.model = model_id
+        self.kind = kind
+        self.params = params or {}
         self.extra = extra or {}
+        self.price = price
         self.timeout = timeout
+
+    def _param_float(self, key: str, default: float) -> float:
+        value = self.params.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        try:
+            return float(value) if value is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    def _param_int(self, key: str, default: int) -> int:
+        value = self.params.get(key)
+        if isinstance(value, bool):
+            return default
+        try:
+            return int(value) if value is not None else default
+        except (TypeError, ValueError):
+            return default
 
     async def embed(
         self,
         texts: list[str],
         *,
-        input_type: Literal["passage", "query"],
+        input_type: Literal["passage", "query"] = "passage",
     ) -> EmbeddingResult:
         """Generate embeddings via POST /embeddings.
 
@@ -106,8 +130,8 @@ class OpenAICompatibleProvider:
         usage = data.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)
 
-        # Cost (will be overridden by binding price if set)
-        cost_usd = estimate_cost(self.model, input_tokens, 0)
+        # Cost (uses the per-binding price override when set)
+        cost_usd = estimate_cost(self.model, input_tokens, 0, price=self.price)
 
         return EmbeddingResult(
             vectors=vectors,
@@ -151,8 +175,8 @@ class OpenAICompatibleProvider:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": 1024,
-            "temperature": 0.7,
+            "max_tokens": self._param_int("max_tokens", 1024),
+            "temperature": self._param_float("temperature", 0.7),
         }
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -179,7 +203,9 @@ class OpenAICompatibleProvider:
         citations = re.findall(r"\[([^\]]+)\]", answer)
 
         latency_ms = int(time.time() * 1000) - start_ms
-        cost_usd = estimate_cost(self.model, input_tokens, output_tokens)
+        cost_usd = estimate_cost(
+            self.model, input_tokens, output_tokens, price=self.price
+        )
 
         return GenerationResult(
             answer=answer,
@@ -226,7 +252,7 @@ class OpenAICompatibleProvider:
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_schema", "json_schema": schema},
-            "temperature": 0.3,
+            "temperature": self._param_float("temperature", 0.3),
         }
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -267,7 +293,7 @@ class OpenAICompatibleProvider:
         usage = data.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)
         latency_ms = int(time.time() * 1000) - start_ms
-        cost_usd = estimate_cost(self.model, input_tokens, 0)
+        cost_usd = estimate_cost(self.model, input_tokens, 0, price=self.price)
 
         return DecisionResult(
             answers=answers,
@@ -275,6 +301,7 @@ class OpenAICompatibleProvider:
             latency_ms=latency_ms,
             input_tokens=input_tokens,
             cost_usd=cost_usd,
+            calibrated=False,
         )
 
     def _build_schema(self, questions: list[DecisionQuestion]) -> dict[str, Any]:

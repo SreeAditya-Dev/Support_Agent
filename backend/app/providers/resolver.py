@@ -68,6 +68,9 @@ class ResolvedModel:
     # Credential capability flags (plan §5 0010, §8.4). Kept separate from the
     # binding's `params`; empty for env/fake.
     extra: dict[str, object] = field(default_factory=dict)
+    # Plan §8.6: native Decisions API (Google) is calibrated; JSON-mode chat
+    # models are not and must be capped at the `review` band.
+    calibrated: bool = True
 
 
 # Cache: (org_id, purpose, config_version) -> (resolved, monotonic timestamp)
@@ -189,6 +192,7 @@ async def _resolve_fresh(
                         source=primary.source,
                         fallback=fallback,
                         extra=primary.extra,
+                        calibrated=primary.calibrated,
                     )
                 return primary
 
@@ -226,6 +230,14 @@ def _decrypt_credential(credential: ProviderCredential) -> tuple[str, bool]:
         return "", False
 
 
+def _is_calibrated(purpose: object, kind: str) -> bool:
+    """Only native Gemini decisions are calibrated (plan §8.6)."""
+    purpose_value = getattr(purpose, "value", purpose)
+    if str(purpose_value) in ("decision", "groundedness"):
+        return kind == "google"
+    return True
+
+
 def _binding_to_resolved(
     binding: ModelBinding, credential: ProviderCredential
 ) -> ResolvedModel | None:
@@ -250,6 +262,7 @@ def _binding_to_resolved(
         source="db",
         fallback=None,
         extra=dict(credential.extra or {}),
+        calibrated=_is_calibrated(binding.purpose, kind),
     )
 
 
@@ -277,6 +290,7 @@ async def _resolve_fallback(
         source="db",
         fallback=None,
         extra=dict(credential.extra or {}),
+        calibrated=_is_calibrated(binding.purpose, kind),
     )
 
 

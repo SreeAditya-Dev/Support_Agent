@@ -13,16 +13,28 @@ import logging
 
 import httpx
 
-from app.core.config import Settings
 from app.providers.base import EmbeddingResult
+from app.services.pricing import ModelPrice, estimate_cost
 
 logger = logging.getLogger(__name__)
 
 
 class NvidiaEmbeddingProvider:
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._url = f"{settings.nvidia_base_url.rstrip('/')}/embeddings"
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model_id: str,
+        dimensions: int = 1536,
+        price: ModelPrice | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._model_id = model_id
+        self._dimensions = dimensions
+        self._price = price
+        self._url = f"{self._base_url}/embeddings"
 
     async def embed(
         self,
@@ -30,21 +42,20 @@ class NvidiaEmbeddingProvider:
         *,
         input_type: str = "passage",
     ) -> EmbeddingResult:
-        settings = self._settings
-        if not settings.nvidia_api_key:
+        if not self._api_key:
             raise RuntimeError("NVIDIA_API_KEY is not set")
         if input_type not in ("passage", "query"):
             raise ValueError("input_type must be 'passage' or 'query'")
 
         body = {
-            "model": settings.nvidia_embed_model,
+            "model": self._model_id,
             "input": texts,
             "input_type": input_type,
-            "dimensions": settings.embedding_dimensions,
+            "dimensions": self._dimensions,
             "encoding_format": "float",
         }
         headers = {
-            "Authorization": f"Bearer {settings.nvidia_api_key}",
+            "Authorization": f"Bearer {self._api_key}",
             "Accept": "application/json",
         }
 
@@ -58,10 +69,13 @@ class NvidiaEmbeddingProvider:
         data = response.json()
         vectors = [item["embedding"] for item in data.get("data", [])]
         usage = data.get("usage", {})
+        input_tokens = int(usage.get("prompt_tokens", 0))
 
         return EmbeddingResult(
             vectors=vectors,
-            model=settings.nvidia_embed_model,
-            input_tokens=int(usage.get("prompt_tokens", 0)),
-            cost_usd=0.0,  # dev tier: tokens are recorded, spend stays zero
+            model=self._model_id,
+            input_tokens=input_tokens,
+            cost_usd=estimate_cost(
+                self._model_id, input_tokens, 0, price=self._price
+            ),
         )

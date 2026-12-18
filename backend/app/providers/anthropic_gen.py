@@ -12,9 +12,8 @@ import time
 
 import httpx
 
-from app.core.config import Settings
 from app.providers.base import GenerationResult
-from app.services.pricing import estimate_cost
+from app.services.pricing import ModelPrice, estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +31,21 @@ confidence (number 0-1), needs_human (boolean)."""
 
 
 class AnthropicGenerationProvider:
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._url = f"{settings.anthropic_base_url.rstrip('/')}/v1/messages"
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model_id: str,
+        max_tokens: int = 1024,
+        price: ModelPrice | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._model_id = model_id
+        self._max_tokens = max_tokens
+        self._price = price
+        self._url = f"{self._base_url}/v1/messages"
 
     def _build_context(self, context_chunks: list[tuple[str, str]]) -> str:
         blocks = []
@@ -48,8 +59,7 @@ class AnthropicGenerationProvider:
         question: str,
         context_chunks: list[tuple[str, str]],
     ) -> GenerationResult:
-        settings = self._settings
-        if not settings.anthropic_api_key:
+        if not self._api_key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
         user_content = (
@@ -58,13 +68,13 @@ class AnthropicGenerationProvider:
         )
 
         body = {
-            "model": settings.anthropic_model,
-            "max_tokens": settings.anthropic_max_output_tokens,
+            "model": self._model_id,
+            "max_tokens": self._max_tokens,
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": user_content}],
         }
         headers = {
-            "x-api-key": settings.anthropic_api_key,
+            "x-api-key": self._api_key,
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
         }
@@ -99,10 +109,12 @@ class AnthropicGenerationProvider:
             citations=parsed.get("citations") or [],
             confidence=float(parsed.get("confidence") or 0.0),
             needs_human=bool(parsed.get("needs_human", True)),
-            model=settings.anthropic_model,
+            model=self._model_id,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             latency_ms=latency_ms,
-            cost_usd=estimate_cost(settings.anthropic_model, input_tokens, output_tokens),
+            cost_usd=estimate_cost(
+                self._model_id, input_tokens, output_tokens, price=self._price
+            ),
             raw=raw_text,
         )

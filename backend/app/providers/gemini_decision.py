@@ -19,24 +19,30 @@ import time
 
 import httpx
 
-from app.core.config import Settings
 from app.providers.base import (
     DecisionAnswer,
     DecisionQuestion,
     DecisionResult,
 )
-from app.services.pricing import estimate_cost
+from app.services.pricing import ModelPrice, estimate_cost
 
 logger = logging.getLogger(__name__)
 
 
 class GeminiDecisionProvider:
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._url = (
-            f"{settings.gemini_base_url.rstrip('/')}"
-            f"/models/{settings.gemini_decision_model}:decide"
-        )
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model_id: str,
+        price: ModelPrice | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._model_id = model_id
+        self._price = price
+        self._url = f"{self._base_url}/models/{model_id}:decide"
 
     def _question_payload(self, question: DecisionQuestion) -> dict:
         payload: dict = {
@@ -57,7 +63,7 @@ class GeminiDecisionProvider:
         text_parts: list[str],
         questions: list[DecisionQuestion],
     ) -> DecisionResult:
-        if not self._settings.gemini_api_key:
+        if not self._api_key:
             raise RuntimeError("GEMINI_API_KEY is not set")
 
         body = {
@@ -69,7 +75,7 @@ class GeminiDecisionProvider:
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.post(
                 self._url,
-                params={"key": self._settings.gemini_api_key},
+                params={"key": self._api_key},
                 json=body,
             )
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -98,8 +104,11 @@ class GeminiDecisionProvider:
         input_tokens = int(usage.get("prompt_token_count", 0))
         return DecisionResult(
             answers=answers,
-            model=self._settings.gemini_decision_model,
+            model=self._model_id,
             latency_ms=latency_ms,
             input_tokens=input_tokens,
-            cost_usd=estimate_cost(self._settings.gemini_decision_model, input_tokens, 0),
+            cost_usd=estimate_cost(
+                self._model_id, input_tokens, 0, price=self._price
+            ),
+            calibrated=True,
         )
