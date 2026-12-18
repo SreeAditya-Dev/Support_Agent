@@ -8,22 +8,19 @@ import { cn } from "@/lib/utils";
 type AdminTab = {
   href: string;
   label: string;
-  available: boolean;
 };
 
 /**
- * Sticky section tabs for the Administration area (plan §10.1). Phase 2 ships
- * People and Access; the remaining tabs arrive in Phase 4 and render as muted
- * labels instead of dead links.
+ * Sticky section tabs for the Administration area (plan §10.1).
  */
 const ADMIN_TABS: AdminTab[] = [
-  { href: "/admin", label: "Overview", available: false },
-  { href: "/admin/people", label: "People", available: true },
-  { href: "/admin/departments", label: "Departments", available: false },
-  { href: "/admin/routing", label: "Routing", available: false },
-  { href: "/admin/models", label: "AI models", available: false },
-  { href: "/admin/access", label: "Access", available: true },
-  { href: "/admin/audit", label: "Audit", available: false },
+  { href: "/admin", label: "Overview" },
+  { href: "/admin/people", label: "People" },
+  { href: "/admin/departments", label: "Departments" },
+  { href: "/admin/routing", label: "Routing" },
+  { href: "/admin/models", label: "AI models" },
+  { href: "/admin/access", label: "Access" },
+  { href: "/admin/audit", label: "Audit" },
 ];
 
 export function AdminNav() {
@@ -36,19 +33,6 @@ export function AdminNav() {
     >
       <ul className="flex items-center gap-1 overflow-x-auto py-1">
         {ADMIN_TABS.map((tab) => {
-          if (!tab.available) {
-            return (
-              <li key={tab.label}>
-                <span
-                  aria-disabled="true"
-                  title="Available in a later release"
-                  className="inline-flex h-11 items-center rounded-md px-3 text-sm font-medium whitespace-nowrap text-muted-foreground/60"
-                >
-                  {tab.label}
-                </span>
-              </li>
-            );
-          }
           const active =
             tab.href === "/admin"
               ? pathname === "/admin"
