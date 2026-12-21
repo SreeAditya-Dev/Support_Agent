@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Collapsible as CollapsiblePrimitive } from "radix-ui";
 import {
   CheckIcon,
+  ChevronDownIcon,
   InfoIcon,
   PenLineIcon,
   SparklesIcon,
@@ -23,6 +25,7 @@ import {
 
 import { ErrorAlert } from "@/components/error-alert";
 import { SelectField, TextareaField } from "@/components/form-fields";
+import { Markdown } from "@/components/markdown";
 import { SuggestionSkeleton } from "@/components/skeletons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -70,6 +73,11 @@ const STATUS_META: Record<
   },
 };
 
+// Show a chunk id the way the source chips do (first 8 characters): [e1526873-e71a-...] -> [e1526873].
+function shortenCitations(text: string): string {
+  return text.replace(/\[([0-9a-f]{8})(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]/gi, "[$1]");
+}
+
 function confidence(value: number | null): string {
   if (value === null || Number.isNaN(value)) return "—";
   return `${(value * 100).toFixed(0)}%`;
@@ -109,6 +117,8 @@ export function SuggestionPanel({
   // Only the newest pending draft is editable; older ones are history.
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
+  // Per-draft open state; a draft not toggled yet is open only while it still needs a decision.
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
   const [reason, setReason] = useState<RejectReason>("inaccurate");
 
   const pending = suggestions.find((item) => item.status === "pending") ?? null;
@@ -234,8 +244,15 @@ export function SuggestionPanel({
 
         <ul className="flex flex-col gap-3">
           {suggestions.map((item) => (
-            <li key={item.id} className="flex flex-col gap-3 rounded-xl border p-4">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
+            <li key={item.id} className="rounded-xl border">
+              <CollapsiblePrimitive.Root
+                open={openMap[item.id] ?? item.status === "pending"}
+                onOpenChange={(open) =>
+                  setOpenMap((current) => ({ ...current, [item.id]: open }))
+                }
+              >
+              <CollapsiblePrimitive.Trigger className="group flex w-full items-center gap-2 rounded-xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <div className="flex flex-1 flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
                 <StatusBadge status={item.status} />
                 <span className="font-mono">#{shortId(item.id)}</span>
                 <span aria-hidden="true">·</span>
@@ -257,11 +274,15 @@ export function SuggestionPanel({
                   </>
                 )}
               </div>
+              <ChevronDownIcon
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+              />
+              </CollapsiblePrimitive.Trigger>
 
+              <CollapsiblePrimitive.Content className="flex flex-col gap-3 px-4 pb-4">
               {item.answer ? (
-                <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                  {item.answer}
-                </p>
+                <Markdown>{shortenCitations(item.answer)}</Markdown>
               ) : (
                 <p className="text-sm text-muted-foreground">
                   No answer drafted.{" "}
@@ -313,6 +334,10 @@ export function SuggestionPanel({
                     </div>
                   )}
 
+                  <p className="text-xs text-muted-foreground">
+                    Source ids like [e1526873] are removed from the message the customer receives.
+                  </p>
+
                   <div className="flex flex-wrap items-end gap-2">
                     <Button
                       type="button"
@@ -351,6 +376,8 @@ export function SuggestionPanel({
                   Sent with your edits
                 </Badge>
               )}
+              </CollapsiblePrimitive.Content>
+              </CollapsiblePrimitive.Root>
             </li>
           ))}
         </ul>

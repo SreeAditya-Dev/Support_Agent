@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -458,6 +458,23 @@ def apply_update(ticket: Ticket, changes: dict[str, Any]) -> set[str]:
 # --------------------------------------------------------------------------- #
 # messages
 # --------------------------------------------------------------------------- #
+async def claim_ticket(
+    db: AsyncSession, *, org_id: UUID, ticket_id: UUID, user_id: UUID
+) -> bool:
+    """Assign the ticket to ``user_id`` only if nobody holds it; ``False`` when already taken.
+
+    One conditional UPDATE, so two agents claiming at once cannot both win: Postgres
+    re-checks ``assignee_id IS NULL`` after waiting on the first writer's row lock.
+    """
+    claimed = await db.execute(
+        update(Ticket)
+        .where(Ticket.id == ticket_id, Ticket.org_id == org_id, Ticket.assignee_id.is_(None))
+        .values(assignee_id=user_id)
+        .returning(Ticket.id)
+    )
+    return claimed.scalar_one_or_none() is not None
+
+
 async def create_message(
     session: AsyncSession,
     *,

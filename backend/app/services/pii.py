@@ -100,6 +100,16 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+# Shared mailboxes (billing@, support@) are company contact points, not a person's data, and
+# redacting them breaks answers that quote the knowledge base ("email billing@... with...").
+_ROLE_MAILBOXES = frozenset(
+    {
+        "abuse", "admin", "billing", "contact", "hello", "help", "info", "legal", "noreply",
+        "no-reply", "partners", "privacy", "sales", "security", "support",
+    }
+)
+
+
 def _luhn_valid(digits: str) -> bool:
     """Luhn mod-10 check for credit-card numbers."""
     total = 0
@@ -142,6 +152,8 @@ def _find_regex_matches(text: str) -> list[_Match]:
                 if not (13 <= len(digits) <= 16) or not _luhn_valid(digits):
                     continue
             if entity_type == "IP_ADDRESS" and not _valid_ip(original):
+                continue
+            if entity_type == "EMAIL_ADDRESS" and original.split("@")[0].lower() in _ROLE_MAILBOXES:
                 continue
             matches.append(
                 {

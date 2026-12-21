@@ -519,3 +519,44 @@ class TestSuggestPipeline:
         call_kwargs = mock_create.call_args.kwargs
         assert call_kwargs["status"] == "escalated"
         assert result.status == "escalated"
+
+
+class TestShortenedCitationIds:
+    def test_an_eight_character_prefix_resolves_to_the_chunk(self) -> None:
+        chunks = _make_chunks(3)
+        prefix = str(chunks[1].chunk_id)[:8]
+        ids, ok = validate_citations([prefix], chunks)
+        assert ok is True
+        assert ids == [str(chunks[1].chunk_id)]
+
+    def test_a_prefix_shorter_than_eight_is_rejected(self) -> None:
+        chunks = _make_chunks(3)
+        ids, ok = validate_citations([str(chunks[0].chunk_id)[:6]], chunks)
+        assert ok is False
+        assert ids == []
+
+    def test_an_unknown_prefix_is_rejected(self) -> None:
+        ids, ok = validate_citations(["deadbeef"], _make_chunks(3))
+        assert ok is False
+        assert ids == []
+
+
+class TestStripCitationMarkers:
+    def test_full_and_short_ids_and_numbers_are_removed(self) -> None:
+        from app.services.answering import strip_citation_markers
+
+        text = (
+            "Holds drop off on their own [e1526873-e71a-4798-a0ff-186f9b34efb7]. "
+            "Refunds take 5 days [6fae7ac3] and an email follows [2]."
+        )
+        assert strip_citation_markers(text) == (
+            "Holds drop off on their own. Refunds take 5 days and an email follows."
+        )
+
+    def test_markdown_and_other_brackets_are_kept(self) -> None:
+        from app.services.answering import strip_citation_markers
+
+        text = "## Steps\n1. Open **Settings** [Billing] and click [Save]\n- done [1]"
+        assert strip_citation_markers(text) == (
+            "## Steps\n1. Open **Settings** [Billing] and click [Save]\n- done"
+        )

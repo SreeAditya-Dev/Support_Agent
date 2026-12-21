@@ -154,6 +154,9 @@
 
   html {
     @apply font-sans;
+    /* The app is designed to read at an 80% view: every rem (text, spacing, sizes) scales
+       with this, so it matches browser zoom 80% without the user changing the browser. */
+    font-size: 80%;
   }
 
   body {

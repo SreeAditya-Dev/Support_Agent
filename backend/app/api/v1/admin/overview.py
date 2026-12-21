@@ -96,20 +96,25 @@ async def overview(subject: OrgAdmin, db: DbSession) -> OverviewRead:
         bindings=bindings,
         counts=counts,
         recent_audit=[serialize_entry(entry, names.get(entry.actor_id)) for entry in recent],
-        auto_triage=await auto_triage.is_enabled(db, org_id),
+        auto_triage=_triage_setting(await auto_triage.read_flags(db, org_id)),
     )
+
+
+def _triage_setting(flags: auto_triage.TriageFlags) -> AutoTriageSetting:
+    return AutoTriageSetting(routing=flags.routing, draft=flags.draft)
 
 
 @router.put("/auto-triage", response_model=AutoTriageSetting)
 async def set_auto_triage(
     payload: AutoTriageSetting, subject: OrgAdmin, db: DbSession
 ) -> AutoTriageSetting:
-    """Owner switch for the ticket pipeline (see ``app.services.auto_triage``)."""
+    """Owner switches for new tickets (see ``app.services.auto_triage``)."""
     org_id = subject_org_id(subject)
-    previous = await auto_triage.set_enabled(db, org_id, payload.enabled)
+    flags = auto_triage.TriageFlags(routing=payload.routing, draft=payload.draft)
+    previous = await auto_triage.write_flags(db, org_id, flags)
     if previous is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found")
-    if previous != payload.enabled:
+    if previous != flags:
         await audit_repo.record(
             db,
             org_id=org_id,
@@ -117,8 +122,8 @@ async def set_auto_triage(
             action=audit_repo.AUTO_TRIAGE_CHANGED,
             entity="organization",
             entity_id=org_id,
-            before={"enabled": previous},
-            after={"enabled": payload.enabled},
+            before={"routing": previous.routing, "draft": previous.draft},
+            after={"routing": flags.routing, "draft": flags.draft},
         )
     return payload
 

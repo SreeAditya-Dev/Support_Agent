@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import {
   addMessage,
   ApiError,
+  claimTicket,
   getEscalation,
   getTicket,
   patchTicket,
@@ -34,6 +35,7 @@ import {
   EscalatePanel,
 } from "@/components/escalate-panel";
 import { SelectField, TextareaField } from "@/components/form-fields";
+import { Markdown } from "@/components/markdown";
 import { RelatedTickets } from "@/components/related-tickets";
 import { TicketDetailSkeleton } from "@/components/skeletons";
 import { SuggestionPanel } from "@/components/suggestion-panel";
@@ -195,27 +197,38 @@ export function TicketDetailPanel({
     };
   }, [ticketId, showResolutionAction]);
 
-  async function applyPatch(patch: TicketPatch) {
-    if (!ticket) return;
+  /** Runs one ticket change and shows the result; returns whether it succeeded. */
+  async function applyChange(
+    change: (ticketId: string) => Promise<TicketDetail>,
+  ): Promise<boolean> {
+    if (!ticket) return false;
     setBusy(true);
     setActionError(null);
     try {
-      const updated = await patchTicket(ticket.id, patch);
-      setTicket(updated);
-      if (patch.status === "resolved") toast.success("Ticket resolved");
-      if (patch.status === "closed") toast.success("Ticket closed");
+      setTicket(await change(ticket.id));
       onChanged();
+      return true;
     } catch (cause) {
       if (cause instanceof ApiError && cause.isUnauthenticated) {
         await handleSessionLost();
-        return;
+        return false;
       }
+      // Someone else changed the ticket first: show who holds it now.
+      if (cause instanceof ApiError && cause.status === 409) void load({ quiet: true });
       setActionError(
         cause instanceof ApiError ? cause.message : "Could not update the ticket.",
       );
+      return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  async function applyPatch(patch: TicketPatch) {
+    const updated = await applyChange((id) => patchTicket(id, patch));
+    if (!updated) return;
+    if (patch.status === "resolved") toast.success("Ticket resolved");
+    if (patch.status === "closed") toast.success("Ticket closed");
   }
 
   async function onSubmitReply(event: React.FormEvent<HTMLFormElement>) {
@@ -329,13 +342,13 @@ export function TicketDetailPanel({
                 status={ticket.status}
                 audience={isInternal ? "agent" : "requester"}
               />
-              {isInternal && user && ticket.assignee_id !== user.id && (
+              {isInternal && user && ticket.assignee_id === null && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => void applyPatch({ assignee_id: user.id })}
+                  onClick={() => void applyChange(claimTicket)}
                 >
                   <UserRoundCheckIcon data-icon="inline-start" />
                   Assign to me
@@ -511,9 +524,7 @@ export function TicketDetailPanel({
                           {formatDate(message.created_at)}
                         </span>
                       </div>
-                      <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                        {message.body}
-                      </p>
+                      <Markdown>{message.body}</Markdown>
                     </li>
                   ))}
                 </ol>

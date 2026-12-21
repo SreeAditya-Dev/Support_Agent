@@ -11,11 +11,13 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, DbSession, TicketScopeDep
+from app.api.limits import MODEL_SPEND_GUARDS, limit_by_user
 from app.api.v1.visibility import requester_scope, visible_ticket
+from app.core import rate_limit
 from app.core.config import get_settings
 from app.domain.models import Ticket as TicketModel
 from app.domain.models import User
@@ -119,12 +121,17 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
 # --------------------------------------------------------------------------- #
 # CRUD
 # --------------------------------------------------------------------------- #
-@router.post("/tickets", response_model=TicketDetail, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/tickets",
+    response_model=TicketDetail,
+    status_code=status.HTTP_201_CREATED,
+    # Each new ticket can start auto-triage, which calls models.
+    dependencies=[Depends(limit_by_user(rate_limit.ticket_create))],
+)
 async def create_ticket(
     payload: TicketCreate,
     user: CurrentUser,
     db: DbSession,
-    background_tasks: BackgroundTasks,
 ) -> TicketDetail:
     requester_id = user.id
     if payload.requester_email is not None and user.role != REQUESTER:
@@ -148,8 +155,8 @@ async def create_ticket(
         channel=payload.channel.value,
     )
     if await auto_triage.is_enabled(db, user.org_id):
-        # Runs after the response (and after this request's commit); it never raises.
-        background_tasks.add_task(auto_triage.run_in_background, user.org_id, ticket.id)
+        # Queued for the worker (or run in-process); it waits for our commit and never raises.
+        await auto_triage.dispatch(user.org_id, ticket.id)
     return await _detail(db, user, ticket)
 
 
@@ -261,6 +268,36 @@ async def update_ticket(
     return await _detail(db, user, ticket)
 
 
+@router.post("/tickets/{ticket_id}/claim", response_model=TicketDetail)
+async def claim_ticket(
+    ticket_id: UUID,
+    user: CurrentUser,
+    db: DbSession,
+    scope: TicketScopeDep,
+) -> TicketDetail:
+    """Take an unassigned ticket. 409 when another agent already holds it.
+
+    Unlike ``PATCH assignee_id`` (an explicit reassignment) this never overwrites: the claim
+    is a single conditional UPDATE, so concurrent claims have exactly one winner.
+    """
+    if not can_update_ticket(role=user.role, fields={"assignee_id"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only agents and owners can claim tickets"
+        )
+    ticket = await visible_ticket(db, user, ticket_id, scope)
+    if ticket.assignee_id != user.id:  # claiming your own ticket again is a no-op, not a conflict
+        claimed = await tickets_repo.claim_ticket(
+            db, org_id=user.org_id, ticket_id=ticket.id, user_id=user.id
+        )
+        if not claimed:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This ticket was just taken by another agent.",
+            )
+        await db.refresh(ticket)
+    return await _detail(db, user, ticket)
+
+
 # --------------------------------------------------------------------------- #
 # messages
 # --------------------------------------------------------------------------- #
@@ -300,7 +337,9 @@ async def add_message(
 # --------------------------------------------------------------------------- #
 # routing
 # --------------------------------------------------------------------------- #
-@router.post("/tickets/{ticket_id}/route", response_model=RouteResponse)
+@router.post(
+    "/tickets/{ticket_id}/route", response_model=RouteResponse, dependencies=MODEL_SPEND_GUARDS
+)
 async def route_existing_ticket(
     ticket_id: UUID,
     user: CurrentUser,
@@ -317,7 +356,7 @@ async def route_existing_ticket(
     return await auto_triage.route_and_assign(db, org_id=user.org_id, ticket=ticket)
 
 
-@router.post("/route/preview", response_model=RouteResponse)
+@router.post("/route/preview", response_model=RouteResponse, dependencies=MODEL_SPEND_GUARDS)
 async def route_preview(
     payload: RouteRequest,
     user: CurrentUser,
@@ -342,7 +381,11 @@ async def route_preview(
 _AGENT_ROLES = frozenset({"owner", "agent"})
 
 
-@router.get("/tickets/{ticket_id}/related", response_model=list[RelatedTicket])
+@router.get(
+    "/tickets/{ticket_id}/related",
+    response_model=list[RelatedTicket],
+    dependencies=MODEL_SPEND_GUARDS,
+)
 async def get_related_tickets(
     ticket_id: UUID,
     user: CurrentUser,
@@ -468,6 +511,8 @@ async def _build_escalation_summary(
     "/tickets/{ticket_id}/escalate",
     response_model=EscalateResponse,
     status_code=status.HTTP_201_CREATED,
+    # No budget gate: escalating a ticket must still work with the template summary.
+    dependencies=[Depends(limit_by_user(rate_limit.model_calls))],
 )
 async def escalate_ticket(
     ticket_id: UUID,

@@ -34,19 +34,20 @@ async def test_only_the_owner_can_flip_the_switch_and_the_change_is_audited(
     await _add_user(owner, email="agent@autot1.test", role="agent")
     agent = await _login(api, email="agent@autot1.test")
 
-    assert (await agent.put("/api/v1/admin/auto-triage", json={"enabled": True})).status_code == 403
+    denied = await agent.put("/api/v1/admin/auto-triage", json={"routing": True, "draft": True})
+    assert denied.status_code == 403
 
-    r = await owner.put("/api/v1/admin/auto-triage", json={"enabled": True})
+    r = await owner.put("/api/v1/admin/auto-triage", json={"routing": True, "draft": False})
     assert r.status_code == 200
-    assert r.json() == {"enabled": True}
+    assert r.json() == {"routing": True, "draft": False}
 
     overview = (await owner.get("/api/v1/admin/overview")).json()
-    assert overview["auto_triage"] is True
+    assert overview["auto_triage"] == {"routing": True, "draft": False}
     audit = (await owner.get("/api/v1/admin/audit")).json()
     assert "auto_triage.changed" in str(audit)
 
 
-async def test_a_new_ticket_starts_auto_triage_only_when_the_switch_is_on(
+async def test_a_new_ticket_starts_auto_triage_only_when_a_switch_is_on(
     api: ClientFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started: list[tuple[UUID, UUID]] = []
@@ -60,11 +61,11 @@ async def test_a_new_ticket_starts_auto_triage_only_when_the_switch_is_on(
     await _create_ticket(owner)
     assert started == []  # off by default
 
-    await owner.put("/api/v1/admin/auto-triage", json={"enabled": True})
+    await owner.put("/api/v1/admin/auto-triage", json={"routing": True, "draft": True})
     ticket = await _create_ticket(owner)
     assert [str(t) for _, t in started] == [ticket["id"]]
 
-    await owner.put("/api/v1/admin/auto-triage", json={"enabled": False})
+    await owner.put("/api/v1/admin/auto-triage", json={"routing": False, "draft": False})
     await _create_ticket(owner)
     assert len(started) == 1
 

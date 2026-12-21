@@ -79,6 +79,45 @@ def normalize_probabilities(raw: Mapping[str, Any], options: list[str]) -> dict[
     return {option: value / total for option, value in probabilities.items()}
 
 
+_YES = {"yes", "true"}
+_NO = {"no", "false"}
+
+
+def yes_probability(item: Mapping[str, Any]) -> float | None:
+    """P(yes) for a yes/no question, whichever shape the model used.
+
+    Accepted, in order: a ``probability`` / ``noul`` number; a ``probabilities`` map with
+    Yes/No (or true/false) keys; an ``answer`` / ``choice`` of yes/no (or a bool) weighted by
+    ``confidence``. ``None`` when the reply says nothing usable, so the caller decides.
+    """
+    direct = item.get("probability", item.get("noul"))
+    if isinstance(direct, (int, float)) and not isinstance(direct, bool):
+        return _clamp(direct)
+    mapping = item.get("probabilities")
+    if isinstance(mapping, Mapping):
+        lowered = {str(key).strip().lower(): _number(value) for key, value in mapping.items()}
+        yes = next((v for k, v in lowered.items() if k in _YES and v is not None), None)
+        no = next((v for k, v in lowered.items() if k in _NO and v is not None), None)
+        if yes is not None and no is not None and yes + no > 0:
+            return _clamp(yes / (yes + no))
+        if yes is not None:
+            return _clamp(yes)
+        if no is not None:
+            return _clamp(1.0 - no)
+    verdict = item.get("answer", item.get("choice"))
+    if isinstance(verdict, bool):
+        said_yes: bool | None = verdict
+    elif isinstance(verdict, str) and verdict.strip().lower() in _YES | _NO:
+        said_yes = verdict.strip().lower() in _YES
+    else:
+        said_yes = None
+    if said_yes is None:
+        return None
+    confidence = _number(item.get("confidence"))
+    strength = _clamp(confidence) if confidence is not None else 1.0
+    return strength if said_yes else 1.0 - strength
+
+
 def answers_from_json(
     parsed: Mapping[str, Any], questions: list[DecisionQuestion]
 ) -> dict[str, DecisionAnswer]:
@@ -102,9 +141,7 @@ def answers_from_json(
             confidence=_clamp(item.get("confidence", 0.0)),
             choice=choice if isinstance(choice, str) else None,
             # Decisions API names yes/no probability ``noul``; generateContent uses ``probability``.
-            probability=(
-                _clamp(p) if (p := item.get("probability", item.get("noul"))) is not None else None
-            ),
+            probability=yes_probability(item) if question.type == "noul" else None,
             score=_number(item.get("score")),
             probabilities=probabilities,
         )

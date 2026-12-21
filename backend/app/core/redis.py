@@ -100,10 +100,16 @@ async def cache_delete(*keys: str) -> int:
     return int(await get_redis().delete(*keys))
 
 
-async def cache_incr(key: str, ttl_seconds: int | None = None) -> int:
-    """Counter with an optional first-write TTL — used by the rate limiter."""
-    client = get_redis()
-    value = int(await client.incr(key))
-    if value == 1 and ttl_seconds is not None:
-        await client.expire(key, ttl_seconds)
-    return value
+async def incr_in_window(key: str, window_seconds: int) -> tuple[int, int]:
+    """Count one hit in a fixed window; returns ``(count, seconds_until_window_ends)``.
+
+    INCR and EXPIRE NX run in one transaction, so a crash between them can never leave a
+    counter without a TTL (which would block a caller forever). The window starts at the
+    first hit and later hits never extend it.
+    """
+    pipe = get_redis().pipeline(transaction=True)
+    pipe.incr(key)
+    pipe.expire(key, window_seconds, nx=True)
+    pipe.ttl(key)
+    count, _, ttl = await pipe.execute()
+    return int(count), int(ttl) if int(ttl) > 0 else window_seconds

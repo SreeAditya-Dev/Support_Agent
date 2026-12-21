@@ -345,3 +345,26 @@ def test_an_answer_naming_an_unlisted_choice_falls_back_to_the_most_likely_optio
     team = answers["team"]
     assert team.choice == "billing" and "x" not in team.probabilities
     assert team.confidence == 1.0  # clamped
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ({"probability": 0.9}, 0.9),
+        ({"noul": 0.2}, 0.2),
+        # The shape a hosted chat model really returned for a groundedness check.
+        ({"probabilities": {"Yes": 0.97, "No": 0.03}, "answer": "Yes", "confidence": 0.97}, 0.97),
+        ({"probabilities": {"true": 0.6, "false": 0.2}}, pytest.approx(0.75)),
+        ({"answer": "yes", "confidence": 0.8}, 0.8),
+        ({"answer": "No", "confidence": 0.9}, pytest.approx(0.1)),
+        ({"answer": True}, 1.0),
+        ({"answer": False, "confidence": 0.7}, pytest.approx(0.3)),
+        ({"explanation": "no verdict here"}, None),
+    ],
+)
+def test_a_yes_no_answer_is_read_whatever_shape_the_model_used(
+    item: dict[str, object], expected: float | None
+) -> None:
+    from app.providers.decision_json import yes_probability
+
+    assert yes_probability(item) == expected

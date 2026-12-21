@@ -24,6 +24,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
 from app.api.deps import DbSession, RetrievalScopeDep, require_capability, subject_org_id
+from app.api.limits import KB_WRITE_GUARDS, MODEL_SPEND_GUARDS
 from app.core.config import get_settings
 from app.domain.schemas import (
     KbClassification,
@@ -113,7 +114,12 @@ def _ingest_response(result: ingestion.IngestedDocument) -> KbIngestResponse:
 # --------------------------------------------------------------------------- #
 # ingestion
 # --------------------------------------------------------------------------- #
-@router.post("/documents", response_model=KbIngestResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/documents",
+    response_model=KbIngestResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=KB_WRITE_GUARDS,
+)
 async def ingest_document(
     payload: KbIngestRequest,
     subject: ReadOnly,
@@ -143,6 +149,7 @@ async def ingest_document(
     "/documents/upload",
     response_model=KbIngestResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=KB_WRITE_GUARDS,
 )
 async def upload_document(
     subject: ReadOnly,
@@ -185,6 +192,7 @@ async def upload_document(
     "/sources",
     response_model=KbIngestResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=KB_WRITE_GUARDS,
 )
 async def create_source(
     payload: KbSourceCreate,
@@ -273,7 +281,11 @@ async def _writable_document(
     return document
 
 
-@router.post("/documents/{document_id}/reindex", response_model=KbReindexResponse)
+@router.post(
+    "/documents/{document_id}/reindex",
+    response_model=KbReindexResponse,
+    dependencies=KB_WRITE_GUARDS,
+)
 async def reindex_document(
     document_id: UUID,
     subject: ReadOnly,
@@ -295,7 +307,11 @@ async def reindex_document(
     )
 
 
-@router.post("/documents/reindex-all", response_model=KbReindexAllResponse)
+@router.post(
+    "/documents/reindex-all",
+    response_model=KbReindexAllResponse,
+    dependencies=KB_WRITE_GUARDS,
+)
 async def reindex_all_documents(
     subject: OrgOnly,
     db: DbSession,
@@ -346,7 +362,7 @@ async def delete_document(
 # --------------------------------------------------------------------------- #
 # search
 # --------------------------------------------------------------------------- #
-@router.post("/search", response_model=list[KbSearchHit])
+@router.post("/search", response_model=list[KbSearchHit], dependencies=MODEL_SPEND_GUARDS)
 async def search(
     payload: KbSearchRequest,
     subject: ReadOnly,

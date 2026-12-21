@@ -27,17 +27,20 @@
   feedback rows on accept/edit/reject; and the cost ledger (`GET /analytics/costs`).
   All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0013`). RLS is enforced per request
   (`scope_to_org` switches to the non-bypass role `triagedesk_app`; ADR 0009). `GET /analytics/summary`
-  adds the outcome metrics. The Arq worker and Docker Compose are **not implemented**.
-- **Auto-triage** (owner switch, `organizations.settings["auto_triage"]`, default off; `PUT
-  /admin/auto-triage`, shown on `/admin`): `POST /tickets` schedules `app/services/auto_triage.py`
-  as a FastAPI background task (no worker exists). ON → Decision routing assigns the team and its
-  department → a RAG draft for the agent (system run: `requested_by=None`; knowledge limited to org-wide
-  plus the ticket's own department, never restricted documents, because the stored draft is shown
-  to every agent who can open the ticket — see `auto_triage.draft_scope`) → escalation when the knowledge base cannot support an answer. OFF → nothing runs;
-  agents claim tickets (`PATCH assignee_id`, `GET /tickets?unassigned=true`). Stage 1 (routing) and
-  stage 2 (answer) commit separately because `_safe_suggest` rolls back; a failure only leaves the
-  ticket unrouted and never fails ticket creation. `POST /tickets/{id}/route` shares
-  `auto_triage.route_and_assign`.
+  adds the outcome metrics. Docker Compose is **not implemented**; the Arq worker is (below).
+- **Auto-triage** (two owner switches, `organizations.settings["auto_routing"]` and
+  `["auto_draft"]`, both default off; legacy `auto_triage` bool = both on; `PUT /admin/auto-triage`
+  `{routing, draft}`, shown on `/admin`). `POST /tickets` schedules `app/services/auto_triage.py`
+  as a FastAPI background task (no worker exists). `routing` → Decision assigns the team and its
+  department. `draft` → a knowledge draft for the agent (system run: `requested_by=None`; knowledge
+  limited to org-wide plus the ticket's own department, never restricted, since the stored draft is
+  shown to every agent who can open the ticket — see `auto_triage.draft_scope`). Draft runs after
+  routing only when routing is on and confident; with routing off it runs on the unrouted ticket
+  (org-wide knowledge only). No automatic escalation: an unsupported answer leaves no draft
+  (`NO_DRAFT`). Both off → nothing runs; agents claim tickets (`PATCH assignee_id`,
+  `GET /tickets?unassigned=true`). Stage 1 and stage 2 commit separately because `_safe_suggest`
+  rolls back; a failure only leaves the ticket for an agent and never fails ticket creation.
+  `POST /tickets/{id}/route` shares `auto_triage.route_and_assign`.
 - RBAC/ABAC admin console **complete, Phases 0–5** (`docs/plans/rbac-abac-admin-console.md`):
   capability policy + `/me` capabilities/scope, departments + `audit_log` (0008), the
   access model (0009: `role_presets`, `user_permission_overrides`, `agent_profiles`,
@@ -181,6 +184,34 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - Accept/edit/reject each write a `feedback` row (`action`, `reason_code`, `comment`). `RejectReasonCode` is a superset: the original five plus `wrong_team`, `missing_context`, `policy_risk`. Do not remove or rename values, because the frontend sends them. The weekly feedback report (PLAN §6.7) is not built yet; the rows are captured but nothing aggregates them.
 - The `fake` generation provider returns canned text, so the groundedness gate is effectively inert in tests. "Unsupported answers refuse" can only be proven with `GENERATION_PROVIDER=live` and `DECISION_PROVIDER=live`.
 - **Gemini decisions have two wire formats** (`app/providers/gemini_decision.py`). `gemini-decision-*` uses the native `:decide` endpoint (calibrated) but answers 404 on standard keys; every other Gemini model uses `generateContent` in JSON mode (`calibrated=False`, so routing caps it at `review`). `_is_calibrated` therefore depends on the *model id*, not just `kind == "google"`. `gemini-3.5-flash-lite` is verified live (~2-3 s); `gemini-3.5-flash` timed out at 30 s; the 2.5 models are closed to new users. Prices for the 3.5 models are unverified, so they show as `Unpriced` until a binding sets one.
+- **Arq worker** (`app/worker.py`, queue code in `app/core/queue.py`; run
+  `.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings` from `backend`). `POST /tickets` calls
+  `auto_triage.dispatch`: it enqueues one `triage_ticket` job per ticket (`_job_id=triage:<id>`) **only when
+  the worker heartbeat key is present**, else it runs `schedule_inline` (the old in-process task), so a missing
+  worker or a Redis outage never stalls triage. `WORKER_MAX_JOBS` (default 5) caps concurrent model calls; an
+  in-flight job survives a worker restart (`max_tries=3`). The job still never raises, so provider errors are
+  not retried (the ticket is left for an agent). The worker needs the same `.env`, including
+  `CREDENTIALS_ENCRYPTION_KEY` (a dev-ephemeral key cannot decrypt rows the API stored). arq 0.28 pins
+  `redis<6`, so the client is redis-py 5.x. Polls every 2 s (Upstash bills per command). Tests set
+  `TRIAGE_QUEUE_ENABLED=false` in `tests/conftest.py`.
+- **Abuse controls** (all on by default; tests switch the limiter off in `tests/conftest.py`):
+  - *Rate limits* — fixed-window counters on Redis (`app/core/rate_limit.py`, HTTP side in `app/api/limits.py`):
+    login per IP and per e-mail, register per IP, ticket create per user, and `MODEL_SPEND_GUARDS` /
+    `KB_WRITE_GUARDS` on every route that reaches a model. 429 carries `Retry-After` + `RateLimit-*`.
+    Redis down → **fails open** (logged). `X-Forwarded-For` is ignored unless `TRUSTED_PROXY_HOPS` > 0.
+    A new model-calling route must take one of those guard lists, or it is unthrottled and unbudgeted.
+  - *Budget* — `enforce_budget` (same guards) raises `BudgetExceededError` → HTTP 402 when
+    `settings["budget_enforcement"] == "block"` and month-to-date spend ≥ `model_budget_usd`; auto-triage
+    skips the ticket instead. Default mode is `warn`, and **no API or screen sets `block` yet** (DB only).
+  - *Body size* — `MaxBodySizeMiddleware` (`app/core/body_limit.py`): 1 MiB, `/api/v1/kb/*` 25 MiB; 413
+    before parsing. It sits inside CORS so the 413 still carries CORS headers.
+  - *Claiming* — `POST /tickets/{id}/claim` is one conditional `UPDATE … WHERE assignee_id IS NULL`
+    (409 if taken). `PATCH assignee_id` stays an explicit reassignment and can overwrite.
+  - *Prompt injection* — `sanitise_injection` runs on the routing text **and** on the generation query
+    and every KB chunk in `answering.suggest` (the groundedness check sees the cleaned chunks too).
+    It folds NFKC / zero-width / Cyrillic look-alikes and has a few multilingual patterns. Still
+    pattern-based: paraphrases and most languages get through, so the citation check, the groundedness
+    gate and the agent's accept step remain the real defence.
 - **Never let a provider key reach a screen.** Google takes its key in the `x-goog-api-key` header (a `?key=` URL leaks it through `httpx` exception text, which is how an API key once appeared in the contract-test dialog). Adapters raise `ProviderUnavailableError` with a status and the provider's own message only, and anything user-visible goes through `app.core.crypto.scrub_secrets`.
 - A `ProviderUnavailableError` that escapes a route becomes a JSON 503 via the handler in `app/main.py`; without it the bare 500 skips the CORS middleware and the browser reports a CORS error.
 - `validate_base_url` (`app/services/provider_config.py`) is the SSRF guard for custom model endpoints: https-only, DNS resolved once, the resolved IP rejected when private/loopback/link-local/reserved. `http://localhost` is allowed **only** when `APP_ENV=development`. Tests that exercise it must monkeypatch `provider_config._is_dev`, because the root `.env` sets `APP_ENV=development`.

@@ -206,3 +206,10 @@ def test_all_entity_types_have_replacements() -> None:
         assert entity_type in _REPLACEMENT
         assert _REPLACEMENT[entity_type].startswith("[")
         assert _REPLACEMENT[entity_type].endswith("]")
+
+
+def test_role_mailboxes_are_kept_but_personal_addresses_are_redacted() -> None:
+    redacted, records = redact_pii("Email billing@triagedesk.com or alice@example.com.")
+    assert "billing@triagedesk.com" in redacted
+    assert "alice@example.com" not in redacted
+    assert [r["original"] for r in records] == ["alice@example.com"]

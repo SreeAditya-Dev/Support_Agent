@@ -31,6 +31,7 @@ from app.api.deps import (
     TicketScopeDep,
     require_capability,
 )
+from app.api.limits import MODEL_SPEND_GUARDS
 from app.api.v1.visibility import visible_ticket
 from app.domain.models import Ticket as TicketModel
 from app.domain.models import TicketMessage
@@ -45,7 +46,7 @@ from app.repositories import feedback as feedback_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import tickets as tickets_repo
 from app.services import policy
-from app.services.answering import _safe_suggest
+from app.services.answering import _safe_suggest, strip_citation_markers
 from app.services.policy import RetrievalScope
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,7 @@ async def _stream_suggestion(
     "/tickets/{ticket_id}/suggestions",
     response_model=SuggestionRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=MODEL_SPEND_GUARDS,
 )
 async def generate_suggestion(
     ticket_id: UUID,
@@ -273,6 +275,8 @@ async def accept_suggestion(
     # `accepted` while posting nothing to the requester — a silent no-op that
     # reads back as success.
     final_text = edited_text if edited_text is not None else suggestion.answer
+    # The requester never sees source ids; agents and owners keep them in the draft panel.
+    final_text = strip_citation_markers(final_text) if final_text else final_text
     if not final_text or not final_text.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

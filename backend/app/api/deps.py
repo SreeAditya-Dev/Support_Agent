@@ -24,6 +24,7 @@ from app.core.security import TokenError, decode_access_token
 from app.domain.models import Organization, User
 from app.repositories import access as access_repo
 from app.services import policy
+from app.services.budget import BudgetService
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
@@ -120,6 +121,16 @@ def cached_organization(db: AsyncSession, user: User) -> Organization | None:
     if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == user.org_id:
         return cached[1]
     return None
+
+
+async def enforce_budget(user: CurrentUser, db: DbSession) -> None:
+    """Refuse a model-spending request once the org's monthly budget is spent in ``block`` mode.
+
+    Raises ``BudgetExceededError`` (mapped to HTTP 402 in ``app.main``). In ``off``/``warn``
+    mode it never raises. Attach to every route that reaches a Decision, embedding or
+    generation provider.
+    """
+    await BudgetService(db).check_budget(user.org_id, enforce=True)
 
 
 def require_role(*roles: str) -> Callable[..., Awaitable[User]]:

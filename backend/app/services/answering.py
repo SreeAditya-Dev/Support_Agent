@@ -34,6 +34,7 @@ from app.providers.factory import decision_provider_for, generation_provider_for
 from app.providers.resolver import resolve
 from app.repositories import model_calls as mc_repo
 from app.repositories import suggestions as suggestions_repo
+from app.services.injection import sanitise_injection
 from app.services.pii import Record, redact_pii
 from app.services.policy import RetrievalScope
 from app.services.retrieval import RetrievedChunk, search
@@ -85,8 +86,48 @@ def _build_query(ticket: Ticket, recent_messages: list[TicketMessage]) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
+def _strip_injections(text: str, *, source: str, ticket_id: UUID) -> str:
+    """Replace prompt-injection spans in untrusted ``text`` with a placeholder."""
+    if not get_settings().injection_detection_enabled:
+        return text
+    clean, findings = sanitise_injection(text)
+    if findings:
+        logger.warning(
+            "answering: removed %d prompt-injection spans from %s for ticket %s",
+            len(findings),
+            source,
+            ticket_id,
+        )
+    return clean
+
+
 def _citation_index_re() -> re.Pattern[str]:
     return re.compile(r"\[(\d+)\]")
+
+
+_MIN_ID_PREFIX = 8
+
+# An inline citation marker: a chunk id (full or shortened) or a [1]-style number.
+_CITATION_MARKER = re.compile(
+    r"[ \t]*\[(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){0,3}(?:-[0-9a-fA-F]{12})?|\d{1,3})\]"
+)
+
+
+def strip_citation_markers(text: str) -> str:
+    """Remove inline source markers so the requester reads a clean reply.
+
+    Agents and owners still see the markers in the draft (and the source chips); this is
+    applied only to the text that becomes a public message.
+    """
+    return _CITATION_MARKER.sub("", text).strip()
+
+
+def _unique_prefix_match(ref: str, ids: set[str]) -> str | None:
+    """The one id that starts with `ref`, when `ref` is long enough to be a real prefix."""
+    if len(ref) < _MIN_ID_PREFIX:
+        return None
+    matches = [chunk_id for chunk_id in ids if chunk_id.startswith(ref.lower())]
+    return matches[0] if len(matches) == 1 else None
 
 
 def validate_citations(
@@ -130,10 +171,12 @@ def validate_citations(
                 if chunk_id not in resolved:
                     resolved.append(chunk_id)
         except ValueError:
-            # Try as a direct chunk-id string.
-            if ref_str in id_set:
-                if ref_str not in resolved:
-                    resolved.append(ref_str)
+            # Try as a direct chunk-id string, or a unique prefix of one (models shorten
+            # the 36-character id to its first 8).
+            full_id = ref_str if ref_str in id_set else _unique_prefix_match(ref_str, id_set)
+            if full_id is not None:
+                if full_id not in resolved:
+                    resolved.append(full_id)
             else:
                 logger.warning("Citation %r does not match any retrieved chunk", ref_str)
                 all_valid = False
@@ -208,7 +251,11 @@ async def suggest(
     report = on_stage or _noop_stage
 
     # 1. Build query (ticket subject + body + recent messages).
-    query = _build_query(ticket, recent_messages)
+    # Ticket text is attacker-controlled: strip instruction-override spans before it reaches
+    # the embedder or the generation model (PLAN.md §12).
+    query = _strip_injections(
+        _build_query(ticket, recent_messages), source="ticket text", ticket_id=ticket.id
+    )
 
     # Redact PII before every model call (PLAN.md §12). The redacted query is
     # used for retrieval (embedding) *and* generation so PII never reaches a
@@ -259,23 +306,25 @@ async def suggest(
         len(chunks),
     )
     gen_provider = await get_generation_provider(session, org_id)
-    context_chunks: list[tuple[str, str]] = []
+    # Knowledge chunks are untrusted too (a poisoned document is an indirect injection), so
+    # they get the same treatment as the ticket. The generation model and the groundedness
+    # check both see only these cleaned texts.
+    chunk_texts: list[str] = []
     chunk_pii_count = 0
-    if get_settings().pii_redaction_enabled:
-        for c in chunks:
-            redacted_content, records = redact_pii(c.content)
+    for c in chunks:
+        text = _strip_injections(c.content, source=f"KB chunk {c.chunk_id}", ticket_id=ticket.id)
+        if get_settings().pii_redaction_enabled:
+            text, records = redact_pii(text)
             chunk_pii_count += len(records)
-            context_chunks.append((str(c.chunk_id), redacted_content))
-        if chunk_pii_count:
-            logger.info(
-                "answering: redacted %d PII entities across %d KB chunks for "
-                "ticket %s",
-                chunk_pii_count,
-                len(chunks),
-                ticket.id,
-            )
-    else:
-        context_chunks = [(str(c.chunk_id), c.content) for c in chunks]
+        chunk_texts.append(text)
+    context_chunks = [(str(c.chunk_id), text) for c, text in zip(chunks, chunk_texts, strict=True)]
+    if chunk_pii_count:
+        logger.info(
+            "answering: redacted %d PII entities across %d KB chunks for ticket %s",
+            chunk_pii_count,
+            len(chunks),
+            ticket.id,
+        )
 
     gen_result = await gen_provider.answer(
         question=query,
@@ -340,9 +389,7 @@ async def suggest(
     # 5. Groundedness gate.
     await report(STAGE_VALIDATING)
     logger.info("answering: running groundedness gate for ticket %s", ticket.id)
-    context_text = "\n\n".join(
-        f"[{i+1}] {c.content}" for i, c in enumerate(chunks)
-    )
+    context_text = "\n\n".join(f"[{i + 1}] {text}" for i, text in enumerate(chunk_texts))
     groundedness_question = DecisionQuestion(
         key="grounded",
         type="noul",

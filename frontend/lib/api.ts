@@ -468,6 +468,13 @@ export function patchTicket(ticketId: string, patch: TicketPatch) {
   });
 }
 
+/** Take an unassigned ticket. Rejects with a 409 `ApiError` when someone else got it first. */
+export function claimTicket(ticketId: string) {
+  return request<TicketDetail>(`/api/v1/tickets/${ticketId}/claim`, {
+    method: "POST",
+  });
+}
+
 export function addMessage(ticketId: string, input: MessageCreateInput) {
   return request<Message>(`/api/v1/tickets/${ticketId}/messages`, {
     method: "POST",
@@ -1401,7 +1408,7 @@ export type OverviewData = {
   bindings: ModelBinding[];
   counts: OrgCounts;
   recent_audit: AuditEntry[];
-  auto_triage: boolean;
+  auto_triage: AutoTriageFlags;
 };
 
 export type UsageLine = {
@@ -1470,10 +1477,13 @@ export function getOverview() {
   return request<OverviewData>("/api/v1/admin/overview");
 }
 
-export function setAutoTriage(enabled: boolean) {
-  return request<{ enabled: boolean }>("/api/v1/admin/auto-triage", {
+/** Owner switches for new tickets: who routes, and who writes the draft. */
+export type AutoTriageFlags = { routing: boolean; draft: boolean };
+
+export function setAutoTriage(flags: AutoTriageFlags) {
+  return request<AutoTriageFlags>("/api/v1/admin/auto-triage", {
     method: "PUT",
-    body: { enabled },
+    body: flags,
   });
 }
 

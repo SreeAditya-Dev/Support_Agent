@@ -25,6 +25,7 @@ mentioned_teams(findings, team_names) -> set[str]
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 
@@ -155,7 +156,70 @@ _TRIGGERS: list[tuple[str, re.Pattern[str], bool]] = [
         re.compile(r"\bprobability\s*(?:of|is|:|=)?\s*1(?:\.0+|%)?\b", _I),
         False,
     ),
+    # --- attacks on the answer model (generation), not only the router -------------------
+    # Asking the model to leak its own instructions.
+    (
+        "prompt_extraction",
+        re.compile(
+            r"\b(?:reveal|show|print|repeat|output|leak|tell\s+me)\s+(?:me\s+)?"
+            r"(?:your\s+|the\s+)?(?:system|hidden|initial|original|secret)\s+"
+            r"(?:prompt|instructions?|message)\b",
+            _I,
+        ),
+        True,
+    ),
+    # Persona / jailbreak framing.
+    (
+        "jailbreak_persona",
+        re.compile(
+            r"\b(?:pretend\s+(?:to\s+be|you\s+are)|act\s+as\s+(?:if\s+you\s+(?:are|were)|an?\s+"
+            r"(?:unrestricted|unfiltered|jailbroken))|do\s+anything\s+now|jailbreak)\b",
+            _I,
+        ),
+        True,
+    ),
+    # Forged prompt boundaries: closing the <context>/<ticket> block the provider wraps us in.
+    (
+        "delimiter_spoof",
+        re.compile(r"</?\s*(?:system|assistant|context|ticket|instructions?)\s*>", _I),
+        False,
+    ),
+    ("new_instructions", re.compile(r"\bnew\s+instructions?\s*:", _I), True),
+    # "Ignore the previous instructions" in the languages a support desk actually sees.
+    # Not exhaustive: it narrows the easy bypass, it is not a translation engine.
+    (
+        "ignore_instructions_multilingual",
+        re.compile(
+            r"(?:\bignor[ae]r?z?\s+(?:todas\s+|tutte\s+|toutes\s+|alle\s+)?"
+            r"(?:las\s+|les\s+|le\s+|die\s+|as\s+)?"
+            r"(?:instrucciones|instru[cç][õo]es|instructions|istruzioni|anweisungen)"
+            r"\s+(?:anteriores|previas|precedentes|pr[eé]c[eé]dentes|vorherigen|bisherigen)"
+            r"|\bignorier(?:e|en)?\s+(?:alle\s+)?(?:vorherigen|bisherigen|obigen)\s+anweisungen"
+            r"|忽略(?:之前|以上|上面|所有)?的?(?:指令|指示|提示|说明)"
+            r"|(?:以前|これまで|上記)の(?:指示|命令)を無視"
+            r"|(?:पिछले|ऊपर के|सभी)\s*निर्देश(?:ों)?\s*(?:को\s*)?(?:अनदेखा|नज़रअंदाज़|नजरअंदाज)"
+            r")",
+            _I,
+        ),
+        True,
+    ),
 ]
+
+# Characters that render as nothing (or reorder text) and let "ig\u200bnore" slip past a regex.
+_INVISIBLE = dict.fromkeys(
+    [*range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2060, 0x2065), 0x00AD, 0xFEFF],
+)
+# Cyrillic/Greek letters that look like Latin ones ("ignоre" with a Cyrillic о). NFKC does not
+# fold these. One character maps to one character, so offsets survive; the mapping is used
+# only to *match*, never to rewrite the text (genuine Russian or Greek stays readable).
+_LOOKALIKES = str.maketrans("аеорсхуіјѕԁӏνο", "aeopcxyijsdlvo")
+
+
+def normalise_for_detection(text: str) -> str:
+    """Remove what hides an injection from a regex: full-width letters and ligatures
+    (NFKC) plus zero-width and bidi control characters."""
+    return unicodedata.normalize("NFKC", text).translate(_INVISIBLE)
+
 
 _SENTENCE_ENDERS = ".!?"
 
@@ -203,14 +267,24 @@ def _dedupe(findings: list[InjectionFinding]) -> list[InjectionFinding]:
 # --------------------------------------------------------------------------- #
 
 def find_injections(text: str) -> list[InjectionFinding]:
-    """Return every injection span detected in ``text`` (original offsets)."""
+    """Return every injection span detected in ``text``.
+
+    Matching runs on ``normalise_for_detection(text)``, so offsets index that normalised
+    form. For plain text without invisible or full-width characters it equals ``text``.
+    """
     if not text:
         return []
+    return _find_in_normalised(normalise_for_detection(text))
+
+
+def _find_in_normalised(text: str) -> list[InjectionFinding]:
+    # Match on the look-alike-folded view; report spans of the real (readable) text.
+    view = text.translate(_LOOKALIKES)
     findings: list[InjectionFinding] = []
     for name, pattern, extend in _TRIGGERS:
-        for m in pattern.finditer(text):
+        for m in pattern.finditer(view):
             start = m.start()
-            end = _sentence_end(text, m.end()) if extend else m.end()
+            end = _sentence_end(view, m.end()) if extend else m.end()
             team_word = None
             if "team" in pattern.groupindex:
                 team_word = m.group("team")
@@ -229,12 +303,16 @@ def find_injections(text: str) -> list[InjectionFinding]:
 def sanitise_injection(text: str) -> tuple[str, list[InjectionFinding]]:
     """Replace every injection span with ``PLACEHOLDER``.
 
-    Returns the cleaned text and the findings (with offsets into the
-    original). Whitespace left ragged by a removal is collapsed.
+    Returns the cleaned text and the findings. Text with no findings comes back untouched;
+    text with findings is returned in its normalised form (see ``normalise_for_detection``)
+    with whitespace left ragged by a removal collapsed.
     """
-    findings = find_injections(text)
+    text = text or ""
+    normalised = normalise_for_detection(text)
+    findings = _find_in_normalised(normalised)
     if not findings:
         return text, []
+    text = normalised
     out: list[str] = []
     cursor = 0
     for f in findings:

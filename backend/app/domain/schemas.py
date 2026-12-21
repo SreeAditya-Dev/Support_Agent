@@ -981,9 +981,10 @@ class BindingProblem(BaseModel):
 
 
 class AutoTriageSetting(BaseModel):
-    """Owner switch: run Decision routing + knowledge answer on every new ticket."""
+    """Two owner switches for new tickets: Decision routing, and the knowledge-base draft."""
 
-    enabled: bool
+    routing: bool = False
+    draft: bool = False
 
 
 class OverviewRead(BaseModel):
@@ -992,7 +993,7 @@ class OverviewRead(BaseModel):
     bindings: list[ModelBindingRead]
     counts: OverviewCounts
     recent_audit: list[AuditLogRead]
-    auto_triage: bool = False
+    auto_triage: AutoTriageSetting = AutoTriageSetting()
 
 
 class UsageLine(BaseModel):

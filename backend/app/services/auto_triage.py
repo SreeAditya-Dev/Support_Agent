@@ -16,29 +16,30 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.core.config import get_settings
 from app.core.db import get_sessionmaker, scope_to_org
+from app.core.queue import enqueue_triage
 from app.domain.models import Organization, Ticket
 from app.domain.schemas import RouteRequest, RouteResponse
-from app.repositories import escalations as escalations_repo
 from app.repositories import model_calls as mc_repo
 from app.repositories import routing as routing_repo
 from app.repositories import teams as teams_repo
 from app.repositories import tickets as tickets_repo
 from app.services.answering import _safe_suggest
+from app.services.budget import BudgetExceededError, BudgetService
 from app.services.policy import RetrievalScope
 from app.services.routing import route_ticket
 
 logger = logging.getLogger(__name__)
 
-AUTO_TRIAGE_KEY = "auto_triage"
+ROUTING_KEY = "auto_routing"
+DRAFT_KEY = "auto_draft"
+LEGACY_KEY = "auto_triage"
 
 # FastAPI runs background tasks before the request's session commits, so the new ticket is
 # not visible yet when the task starts. Wait for the commit instead of giving up.
@@ -50,24 +51,50 @@ ALREADY_TRIAGED = "already_triaged"
 HUMAN_QUEUE = "human_queue"  # routed, but not confident enough to assign
 ROUTED = "routed"  # team (and department) assigned
 DRAFTED = "drafted"  # a grounded draft is waiting for the agent
-ESCALATED = "escalated"  # no supported answer; handed to a human
+NO_DRAFT = "no_draft"  # the knowledge base could not support an answer; agent writes it
 
 
-async def is_enabled(db: AsyncSession, org_id: UUID) -> bool:
+@dataclass(frozen=True, slots=True)
+class TriageFlags:
+    """Two owner switches: who does the routing, and who writes the draft."""
+
+    routing: bool = False  # Decision picks the team and department on create
+    draft: bool = False  # the knowledge base drafts a reply on create
+
+    @property
+    def any(self) -> bool:
+        return self.routing or self.draft
+
+
+def _flags_from(settings: dict[str, object]) -> TriageFlags:
+    if ROUTING_KEY in settings or DRAFT_KEY in settings:
+        return TriageFlags(bool(settings.get(ROUTING_KEY)), bool(settings.get(DRAFT_KEY)))
+    # Before the split there was one switch; "on" meant both steps.
+    legacy = bool(settings.get(LEGACY_KEY))
+    return TriageFlags(legacy, legacy)
+
+
+async def read_flags(db: AsyncSession, org_id: UUID) -> TriageFlags:
     settings = (
         await db.execute(select(Organization.settings).where(Organization.id == org_id))
     ).scalar_one_or_none()
-    return bool((settings or {}).get(AUTO_TRIAGE_KEY, False))
+    return _flags_from(settings or {})
 
 
-async def set_enabled(db: AsyncSession, org_id: UUID, enabled: bool) -> bool | None:
-    """Persist the switch. Returns the previous value, or ``None`` for an unknown org."""
+async def is_enabled(db: AsyncSession, org_id: UUID) -> bool:
+    return (await read_flags(db, org_id)).any
+
+
+async def write_flags(db: AsyncSession, org_id: UUID, flags: TriageFlags) -> TriageFlags | None:
+    """Persist both switches. Returns the previous values, or ``None`` for an unknown org."""
     org = await db.get(Organization, org_id)
     if org is None:
         return None
     settings = dict(org.settings or {})
-    previous = bool(settings.get(AUTO_TRIAGE_KEY, False))
-    settings[AUTO_TRIAGE_KEY] = enabled
+    previous = _flags_from(settings)
+    settings.pop(LEGACY_KEY, None)
+    settings[ROUTING_KEY] = flags.routing
+    settings[DRAFT_KEY] = flags.draft
     org.settings = settings
     flag_modified(org, "settings")  # JSONB is not change-tracked on reassignment alone
     await db.flush()
@@ -176,7 +203,7 @@ def draft_scope(ticket: Ticket) -> RetrievalScope:
 
 
 async def triage_answer(db: AsyncSession, *, org_id: UUID, ticket: Ticket) -> str:
-    """Stage 2: knowledge answer for the agent, or escalation when nothing supports one."""
+    """Stage 2: a knowledge draft for the agent, or no draft when nothing supports one."""
     messages = await tickets_repo.list_messages(
         db, org_id=org_id, ticket_id=ticket.id, include_internal=False
     )
@@ -188,46 +215,7 @@ async def triage_answer(db: AsyncSession, *, org_id: UUID, ticket: Ticket) -> st
         scope=draft_scope(ticket),
         requested_by=None,  # not an agent's request, so it never counts against their daily cap
     )
-    if suggestion.status != "escalated":
-        return DRAFTED
-    await _escalate(db, org_id=org_id, ticket=ticket)
-    return ESCALATED
-
-
-async def _escalate(db: AsyncSession, *, org_id: UUID, ticket: Ticket) -> None:
-    # `_safe_suggest` rolls the session back when the answer step fails, which expires the
-    # ORM instance; touching an expired attribute in async code raises MissingGreenlet.
-    await db.refresh(ticket)
-    confidence = await tickets_repo.latest_confidence(db, org_id=org_id, ticket_id=ticket.id)
-    summary = (
-        "Auto-triage: no answer supported by the knowledge base could be produced "
-        "(no matching knowledge, or the answer model was unavailable), so this ticket "
-        f"needs a human.\nSubject: {ticket.subject}"
-    )
-    if confidence is not None:
-        summary += f"\nRouting confidence: {confidence:.2f}"
-    # Role "agent" with no author: MessageRead only knows owner/agent/requester, and an
-    # internal note is never shown to the requester.
-    await tickets_repo.create_message(
-        db,
-        org_id=org_id,
-        ticket_id=ticket.id,
-        author_id=None,
-        role="agent",
-        body=summary,
-        is_internal=True,
-    )
-    await escalations_repo.create_escalation(
-        db,
-        org_id=org_id,
-        ticket_id=ticket.id,
-        reason="insufficient_context",
-        confidence=confidence,
-        assigned_to=ticket.assignee_id,
-        sla_due_at=datetime.now(UTC) + timedelta(hours=get_settings().escalation_sla_hours),
-    )
-    ticket.status = "escalated"
-    await db.flush()
+    return NO_DRAFT if suggestion.status == "escalated" else DRAFTED
 
 
 async def _load_ticket(db: AsyncSession, org_id: UUID, ticket_id: UUID) -> Ticket | None:
@@ -237,11 +225,36 @@ async def _load_ticket(db: AsyncSession, org_id: UUID, ticket_id: UUID) -> Ticke
     )
 
 
+_running: set[asyncio.Task[None]] = set()
+
+
+async def dispatch(org_id: UUID, ticket_id: UUID) -> None:
+    """Hand a new ticket to the Arq worker, or run it in this process when none can take it.
+
+    The queue survives restarts and caps concurrency; the in-process run is the fallback for
+    development, an unreachable Redis, or no live worker (see ``app.core.queue``).
+    """
+    if not await enqueue_triage(org_id, ticket_id):
+        schedule_inline(org_id, ticket_id)
+
+
+def schedule_inline(org_id: UUID, ticket_id: UUID) -> None:
+    """Start the pipeline for a new ticket in this process, without tying it to the request.
+
+    FastAPI's BackgroundTasks run *before* the request's session commits, and the task waits
+    for that commit, so the commit stalled for the whole wait and the run gave up. A free
+    task lets the request commit at once; ``run_in_background`` then finds the ticket.
+    """
+    task = asyncio.get_running_loop().create_task(run_in_background(org_id, ticket_id))
+    _running.add(task)  # the loop only keeps weak references to tasks
+    task.add_done_callback(_running.discard)
+
+
 async def run_in_background(org_id: UUID, ticket_id: UUID) -> None:
-    """Run the pipeline for a freshly created ticket. Never raises.
+    """Run the enabled steps for a freshly created ticket. Never raises.
 
     Ticket creation has already committed by the time this runs, and a failure here only
-    leaves the ticket unrouted for an agent to handle by hand.
+    leaves the ticket for an agent to handle by hand.
     """
     try:
         async with get_sessionmaker()() as db:
@@ -254,14 +267,23 @@ async def run_in_background(org_id: UUID, ticket_id: UUID) -> None:
             if ticket is None:
                 logger.warning("auto-triage: ticket %s never became visible; skipped", ticket_id)
                 return
-            if not await is_enabled(db, org_id):
+            flags = await read_flags(db, org_id)
+            if not flags.any:
                 logger.info("auto-triage: switched off before ticket %s ran; skipped", ticket_id)
                 return
-            stage = await triage_route(db, org_id=org_id, ticket=ticket)
-            await db.commit()
-        if not stage.needs_answer:
-            logger.info("auto-triage: ticket %s -> %s", ticket_id, stage.outcome)
-            return
+            try:
+                await BudgetService(db).check_budget(org_id, enforce=True)
+            except BudgetExceededError:
+                logger.warning("auto-triage: budget spent; ticket %s left for an agent", ticket_id)
+                return
+            if flags.routing:
+                stage = await triage_route(db, org_id=org_id, ticket=ticket)
+                await db.commit()
+                # A draft needs a confident team; otherwise the agent routes and drafts by hand.
+                if not flags.draft or not stage.needs_answer:
+                    logger.info("auto-triage: ticket %s -> %s", ticket_id, stage.outcome)
+                    return
+        # Only reached when the draft switch is on (routing done, or routing left to agents).
         async with get_sessionmaker()() as db:
             ticket = await _load_ticket(db, org_id, ticket_id)
             if ticket is None:

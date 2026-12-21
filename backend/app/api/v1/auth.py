@@ -4,15 +4,20 @@ Session transport is an httpOnly cookie (`td_session`, SameSite=Lax) holding a
 short-lived HS256 JWT. A `Bearer` token with the same value is also accepted so
 scripts and the smoke test can authenticate without a cookie jar.
 
+Login and register are rate limited per client address, and login also per e-mail
+address (Redis, see ``app.core.rate_limit``).
+
 Deliberate Week-1 omissions (see README): refresh tokens, server-side token
-revocation, rate limiting on login, CSRF tokens, email verification.
+revocation, CSRF tokens, email verification.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.api.deps import CurrentUser, DbSession, cached_organization, get_subject
+from app.api.limits import enforce, limit_by_ip
+from app.core import rate_limit
 from app.core.config import get_settings
 from app.core.security import (
     burn_password_check,
@@ -86,6 +91,7 @@ def _issue_session(response: Response, *, user: User) -> str:
     response_model=MeResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Bootstrap an organization + its first owner",
+    dependencies=[Depends(limit_by_ip(rate_limit.register_by_ip))],
 )
 async def register(
     payload: RegisterRequest,
@@ -109,12 +115,20 @@ async def register(
     return await _me_payload(db, user, org)
 
 
-@router.post("/auth/login", response_model=MeResponse)
+@router.post(
+    "/auth/login",
+    response_model=MeResponse,
+    dependencies=[Depends(limit_by_ip(rate_limit.login_by_ip))],
+)
 async def login(
     payload: LoginRequest,
     response: Response,
     db: DbSession,
 ) -> MeResponse:
+    # Per account as well as per address, so a botnet cannot spread guesses across IPs.
+    await enforce(
+        rate_limit.login_by_email(), rate_limit.hash_identifier(str(payload.email)), response
+    )
     candidates = await users_repo.find_login_candidates(db, email=str(payload.email))
     if payload.org_slug is not None:
         wanted = payload.org_slug.strip().lower()

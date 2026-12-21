@@ -16,6 +16,12 @@ import os
 for _var in ("DECISION_PROVIDER", "EMBEDDING_PROVIDER", "GENERATION_PROVIDER"):
     os.environ[_var] = "fake"
 
+# The root .env points REDIS_URL at a real Redis; no test may count hits against it. The
+# rate-limit tests switch the limiter on themselves and swap in an in-memory counter.
+os.environ["RATE_LIMIT_ENABLED"] = "false"
+# Same for the Arq queue: tests run triage in-process; queue tests switch it on themselves.
+os.environ["TRIAGE_QUEUE_ENABLED"] = "false"
+
 # Defensive: if anything imported the app before this conftest ran, drop the
 # cached settings/provider singletons so the fake pin above takes effect.
 try:

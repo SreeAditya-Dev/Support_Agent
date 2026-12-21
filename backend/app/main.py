@@ -16,12 +16,15 @@ from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api.v1.router import router as v1_router
+from app.core.body_limit import MaxBodySizeMiddleware
 from app.core.config import get_settings
 from app.core.crypto import validate_startup
 from app.core.db import dispose_engine
 from app.core.logging import configure_logging
+from app.core.queue import close_queue
 from app.core.redis import close_redis
 from app.providers.base import ModelBindingError, ProviderUnavailableError
+from app.services.budget import BudgetExceededError
 
 configure_logging()
 settings = get_settings()
@@ -38,6 +41,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await dispose_engine()
+        await close_queue()
         await close_redis()
         logger.info("connections closed")
 
@@ -51,6 +55,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+def _body_limit_for(path: str) -> int:
+    """Knowledge routes take uploads and pasted documents; everything else is small JSON."""
+    if path.startswith("/api/v1/kb"):
+        return settings.max_kb_request_body_bytes
+    return settings.max_request_body_bytes
+
+
+# Added before CORS so CORS wraps it: a 413 still carries the CORS headers the browser needs.
+app.add_middleware(MaxBodySizeMiddleware, limit_for_path=_body_limit_for)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.web_origin],
@@ -60,6 +73,21 @@ app.add_middleware(
 )
 
 app.include_router(v1_router)
+
+
+@app.exception_handler(BudgetExceededError)
+async def budget_exceeded(_: Request, exc: BudgetExceededError) -> JSONResponse:
+    """The org spent its monthly model budget and the owner chose ``block`` mode."""
+    logger.warning("model budget exhausted: %s", exc)
+    return JSONResponse(
+        status_code=402,
+        content={
+            "detail": (
+                "This organization's monthly model budget is used up. "
+                "An owner can raise the budget or change the enforcement mode."
+            )
+        },
+    )
 
 
 @app.exception_handler(ModelBindingError)

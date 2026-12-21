@@ -117,6 +117,35 @@ class Settings(BaseSettings):
     # flip to false only for local troubleshooting with synthetic data.
     injection_detection_enabled: bool = True
 
+    # ---------- Background queue (Arq worker on REDIS_URL) ----------
+    # New tickets are triaged by `python -m arq app.worker.WorkerSettings`. The API only
+    # enqueues while a worker heartbeat is visible; otherwise (or when false) it runs the
+    # work in its own process, as before, so a missing worker never stalls triage.
+    triage_queue_enabled: bool = True
+    # Concurrent jobs per worker: the cap on simultaneous Decision/embedding/generation calls.
+    worker_max_jobs: int = 5
+    worker_job_timeout_seconds: int = 180
+
+    # ---------- Rate limiting (fixed window, counters in Redis) ----------
+    # Off in tests (conftest). When Redis is unreachable the limiter fails open and logs.
+    rate_limit_enabled: bool = True
+    # How many reverse proxies sit in front of the API. 0 trusts only the socket peer;
+    # N takes the Nth address from the right of X-Forwarded-For (the one our edge saw).
+    trusted_proxy_hops: int = 0
+    rate_limit_login_per_ip_per_minute: int = 20
+    rate_limit_login_per_email_per_15_minutes: int = 10
+    rate_limit_register_per_ip_per_hour: int = 10
+    rate_limit_ticket_create_per_user_per_minute: int = 20
+    # Routing, drafts, related tickets, knowledge search: each spends model money.
+    rate_limit_model_calls_per_user_per_minute: int = 30
+    # Knowledge ingestion and reindexing embed whole documents.
+    rate_limit_kb_write_per_user_per_minute: int = 10
+
+    # ---------- Request body size (bytes) ----------
+    max_request_body_bytes: int = 1 * 1024 * 1024
+    # /kb/* takes uploads (20 MB, see ingestion.MAX_UPLOAD_BYTES) and pasted text.
+    max_kb_request_body_bytes: int = 25 * 1024 * 1024
+
     # ---------- multi-agent pipeline ----------
     multi_agent_enabled: bool = False
     multi_agent_max_refinements: int = 2

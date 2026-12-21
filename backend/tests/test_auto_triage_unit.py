@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from app.services import auto_triage as at
+from app.services.budget import BudgetExceededError
 
 ORG = uuid4()
 
@@ -63,69 +64,27 @@ async def test_only_confident_routes_go_on_to_the_answer_stage(
 
 
 @pytest.mark.parametrize(
-    ("suggestion_status", "expected", "escalates"),
-    [("pending", at.DRAFTED, False), ("escalated", at.ESCALATED, True)],
+    ("suggestion_status", "expected"),
+    [("pending", at.DRAFTED), ("escalated", at.NO_DRAFT)],
 )
-async def test_a_supported_answer_is_drafted_and_an_unsupported_one_escalates(
-    monkeypatch: pytest.MonkeyPatch, suggestion_status: str, expected: str, escalates: bool
+async def test_a_supported_answer_is_drafted_and_an_unsupported_one_leaves_no_draft(
+    monkeypatch: pytest.MonkeyPatch, suggestion_status: str, expected: str
 ) -> None:
     seen: dict[str, object] = {}
-    escalated: list[object] = []
 
     async def fake_suggest(db: object, **kwargs: object) -> SimpleNamespace:
         seen.update(kwargs)
         return SimpleNamespace(status=suggestion_status)
 
-    async def fake_escalate(db: object, **kwargs: object) -> None:
-        escalated.append(kwargs["ticket"])
-
     monkeypatch.setattr(at.tickets_repo, "list_messages", _async([]))
     monkeypatch.setattr(at, "_safe_suggest", fake_suggest)
-    monkeypatch.setattr(at, "_escalate", fake_escalate)
 
     outcome = await at.triage_answer(None, org_id=ORG, ticket=_ticket())  # type: ignore[arg-type]
 
     assert outcome == expected
-    assert bool(escalated) is escalates
     # A system run is nobody's request (daily cap) and never reads restricted documents.
     assert seen["requested_by"] is None
     assert seen["scope"].allow_restricted is False  # type: ignore[attr-defined]
-
-
-async def test_escalation_hands_the_ticket_to_a_human_with_an_internal_note(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    messages: list[dict[str, object]] = []
-    escalations: list[dict[str, object]] = []
-
-    async def create_message(db: object, **kwargs: object) -> None:
-        messages.append(kwargs)
-
-    async def create_escalation(db: object, **kwargs: object) -> None:
-        escalations.append(kwargs)
-
-    async def flush() -> None:
-        return None
-
-    refreshed: list[object] = []
-
-    async def refresh(instance: object) -> None:
-        refreshed.append(instance)
-
-    monkeypatch.setattr(at.tickets_repo, "latest_confidence", _async(0.82))
-    monkeypatch.setattr(at.tickets_repo, "create_message", create_message)
-    monkeypatch.setattr(at.escalations_repo, "create_escalation", create_escalation)
-    ticket = _ticket()
-
-    db = SimpleNamespace(flush=flush, refresh=refresh)
-
-    await at._escalate(db, org_id=ORG, ticket=ticket)  # type: ignore[arg-type]
-
-    assert refreshed == [ticket]  # re-read first: a rolled-back session expires the instance
-    assert ticket.status == "escalated"
-    assert messages[0]["is_internal"] is True
-    assert "0.82" in str(messages[0]["body"])
-    assert escalations[0]["reason"] == "insufficient_context"
 
 
 async def test_the_background_run_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,7 +124,8 @@ async def test_the_background_run_waits_for_the_ticket_to_be_committed(
 
     monkeypatch.setattr(at, "get_sessionmaker", lambda: lambda: FakeSession())
     monkeypatch.setattr(at, "_load_ticket", load)
-    monkeypatch.setattr(at, "is_enabled", _async(True))
+    monkeypatch.setattr(at, "read_flags", _async(at.TriageFlags(routing=True, draft=False)))
+    monkeypatch.setattr(at, "BudgetService", _budget_service(spent=False))
     monkeypatch.setattr(at, "triage_route", route)
     monkeypatch.setattr(at, "_COMMIT_WAIT_SECONDS", 0)
 
@@ -173,6 +133,45 @@ async def test_the_background_run_waits_for_the_ticket_to_be_committed(
 
     assert len(lookups) == 4
     assert routed == [ticket]
+
+
+def _budget_service(*, spent: bool) -> type:
+    class StubBudgetService:
+        def __init__(self, db: object) -> None: ...
+
+        async def check_budget(self, org_id: object, *, enforce: bool = True) -> None:
+            if spent:
+                raise BudgetExceededError(None)  # type: ignore[arg-type]
+
+    return StubBudgetService
+
+
+async def test_a_spent_budget_leaves_the_ticket_for_an_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket = _ticket()
+    routed: list[object] = []
+
+    class FakeSession:
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    async def route(db: object, *, org_id: object, ticket: object) -> at.RouteStage:
+        routed.append(ticket)
+        return at.RouteStage(at.ROUTED)
+
+    monkeypatch.setattr(at, "get_sessionmaker", lambda: lambda: FakeSession())
+    monkeypatch.setattr(at, "_load_ticket", _async(ticket))
+    monkeypatch.setattr(at, "read_flags", _async(at.TriageFlags(routing=True, draft=True)))
+    monkeypatch.setattr(at, "BudgetService", _budget_service(spent=True))
+    monkeypatch.setattr(at, "triage_route", route)
+
+    await at.run_in_background(ORG, ticket.id)
+
+    assert routed == []  # no model call was made
 
 
 def test_a_system_draft_only_sees_org_wide_and_the_ticket_department_knowledge() -> None:
@@ -187,3 +186,28 @@ def test_a_system_draft_only_sees_org_wide_and_the_ticket_department_knowledge()
     assert unscoped.department_ids == frozenset()
     assert scoped.allow_restricted is False
     assert unscoped.allow_restricted is False
+
+
+async def test_scheduling_does_not_block_the_caller_and_keeps_the_task_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request must be free to commit while the pipeline waits for that commit."""
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run(org_id: object, ticket_id: object) -> None:
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(at, "run_in_background", run)
+
+    at.schedule_inline(ORG, uuid4())  # returns at once although the run is still waiting
+
+    await asyncio.wait_for(started.wait(), 1)
+    assert len(at._running) == 1  # strong reference held
+    release.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert at._running == set()

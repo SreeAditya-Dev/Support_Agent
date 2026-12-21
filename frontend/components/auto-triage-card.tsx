@@ -4,7 +4,7 @@ import { useState } from "react";
 import { WorkflowIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { ApiError, setAutoTriage } from "@/lib/api";
+import { ApiError, setAutoTriage, type AutoTriageFlags } from "@/lib/api";
 
 import {
   Card,
@@ -16,17 +16,40 @@ import {
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
-/** Owner switch for the ticket pipeline (backend: `app/services/auto_triage.py`). */
-export function AutoTriageCard({ initial }: { initial: boolean }) {
-  const [enabled, setEnabled] = useState(initial);
+const SWITCHES: {
+  key: keyof AutoTriageFlags;
+  id: string;
+  label: string;
+  on: string;
+  off: string;
+}[] = [
+  {
+    key: "routing",
+    id: "auto-routing",
+    label: "Routing",
+    on: "On create, the Decision model picks the team and its department.",
+    off: "Agents pick the team by hand (Assign to me, then set the team).",
+  },
+  {
+    key: "draft",
+    id: "auto-draft",
+    label: "Draft reply",
+    on: "On create, the knowledge base writes a draft for the agent. Nothing is sent to the customer.",
+    off: "Agents write replies themselves, or click Draft a reply when they want one.",
+  },
+];
+
+/** Owner switches for new tickets (backend: `app/services/auto_triage.py`). */
+export function AutoTriageCard({ initial }: { initial: AutoTriageFlags }) {
+  const [flags, setFlags] = useState(initial);
   const [saving, setSaving] = useState(false);
 
-  async function change(next: boolean) {
+  async function change(key: keyof AutoTriageFlags, next: boolean) {
+    const updated = { ...flags, [key]: next };
     setSaving(true);
     try {
-      await setAutoTriage(next);
-      setEnabled(next);
-      toast.success(next ? "Auto-triage is on" : "Auto-triage is off");
+      setFlags(await setAutoTriage(updated));
+      toast.success(`${key === "routing" ? "Routing" : "Draft reply"} ${next ? "on" : "off"}`);
     } catch (cause) {
       toast.error(
         cause instanceof ApiError
@@ -49,39 +72,28 @@ export function AutoTriageCard({ initial }: { initial: boolean }) {
           Auto-triage
         </CardTitle>
         <CardDescription>
-          Decide what happens to a ticket the moment it is created.
+          Choose what the system does to a new ticket. Each step is separate.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex items-center gap-3">
-          <Switch
-            id="auto-triage"
-            checked={enabled}
-            disabled={saving}
-            onCheckedChange={(next) => void change(next)}
-          />
-          <Label htmlFor="auto-triage" className="text-sm font-medium">
-            {enabled ? "On" : "Off"}
-          </Label>
-        </div>
-        <dl className="grid gap-3 text-sm md:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <dt className="font-medium">On</dt>
-            <dd className="text-muted-foreground">
-              The Decision model picks the team and its department. The
-              knowledge base then drafts an answer for the agent, or the
-              ticket is escalated to a human when nothing supports one.
-            </dd>
+      <CardContent className="flex flex-col gap-5">
+        {SWITCHES.map((item) => (
+          <div key={item.key} className="flex flex-col gap-2">
+            <div className="flex items-center gap-3">
+              <Switch
+                id={item.id}
+                checked={flags[item.key]}
+                disabled={saving}
+                onCheckedChange={(next) => void change(item.key, next)}
+              />
+              <Label htmlFor={item.id} className="text-sm font-medium">
+                {item.label}: {flags[item.key] ? "On" : "Off"}
+              </Label>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {flags[item.key] ? item.on : item.off}
+            </p>
           </div>
-          <div className="flex flex-col gap-1">
-            <dt className="font-medium">Off</dt>
-            <dd className="text-muted-foreground">
-              Nothing runs on create. Tickets wait unassigned and agents pick
-              them up directly, still able to route, draft and escalate by
-              hand.
-            </dd>
-          </div>
-        </dl>
+        ))}
       </CardContent>
     </Card>
   );
