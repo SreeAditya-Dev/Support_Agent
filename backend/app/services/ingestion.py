@@ -979,6 +979,11 @@ async def reindex_document(
         chunk.embedding = vector
         chunk.token_count = estimate_tokens(chunk.content)
 
+    # Record which space the vectors are in now; the embedding-impact panel counts documents
+    # whose model differs from the active binding, so leaving this stale would keep
+    # reporting a finished reindex as pending.
+    document.embedding_model = model
+    document.embedding_dimensions = get_settings().embedding_dimensions
     document.status = KbDocumentStatus.ready.value
     document.updated_at = kb_repo.utcnow()
     await session.flush()

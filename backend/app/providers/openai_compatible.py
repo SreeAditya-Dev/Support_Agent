@@ -23,7 +23,9 @@ from app.providers.base import (
     DecisionResult,
     EmbeddingResult,
     GenerationResult,
+    ProviderUnavailableError,
 )
+from app.providers.decision_json import decision_prompt
 from app.services.pricing import ModelPrice, estimate_cost
 
 
@@ -113,17 +115,26 @@ class OpenAICompatibleProvider:
         if self.extra.get("supports_encoding_format"):
             payload["encoding_format"] = "float"
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                f"{self.base_url}/embeddings",
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    f"{self.base_url}/embeddings",
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.HTTPStatusError as exc:
+            raise ProviderUnavailableError(
+                f"Embeddings endpoint returned HTTP {exc.response.status_code}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderUnavailableError(
+                f"Embeddings request failed: {type(exc).__name__}"
+            ) from exc
 
         # Parse response
         vectors = [item["embedding"] for item in data["data"]]
@@ -354,28 +365,5 @@ class OpenAICompatibleProvider:
     def _build_decision_prompt(
         self, text: str, questions: list[DecisionQuestion]
     ) -> str:
-        """Build the decision prompt."""
-        prompt_parts = [
-            "Analyze the following text and answer the questions in structured JSON format.",
-            "",
-            f"TEXT:\n{text}",
-            "",
-            "QUESTIONS:",
-        ]
-
-        for q in questions:
-            prompt_parts.append(f"\n{q.key}:")
-            prompt_parts.append(f"  {q.instructions}")
-            if q.criteria:
-                criteria_list = (
-                    q.criteria if isinstance(q.criteria, list) else [str(q.criteria)]
-                )
-                criteria_str = ", ".join(criteria_list)
-                prompt_parts.append(f"  Options: {criteria_str}")
-
-        prompt_parts.append(
-            "\nProvide your answers as JSON matching the required schema. "
-            "For choice questions, include normalized probabilities for all options."
-        )
-
-        return "\n".join(prompt_parts)
+        """Build the decision prompt (shared with the other chat-model decision adapters)."""
+        return decision_prompt(text, questions)

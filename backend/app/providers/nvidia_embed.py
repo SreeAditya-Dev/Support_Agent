@@ -13,7 +13,7 @@ import logging
 
 import httpx
 
-from app.providers.base import EmbeddingResult
+from app.providers.base import EmbeddingResult, ProviderUnavailableError
 from app.services.pricing import ModelPrice, estimate_cost
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ class NvidiaEmbeddingProvider:
 
         if response.status_code >= 400:
             logger.error("NVIDIA NIM error %s: %s", response.status_code, response.text)
-            response.raise_for_status()
+            raise ProviderUnavailableError(f"NVIDIA NIM returned HTTP {response.status_code}")
 
         data = response.json()
         vectors = [item["embedding"] for item in data.get("data", [])]

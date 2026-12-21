@@ -107,12 +107,7 @@ class CredentialRepository:
         if api_key:
             self._apply_key(credential, api_key)
         else:
-            endpoint = getattr(credential, "api_key_ciphertext", None)
-            if endpoint is None:
-                credential.api_key_ciphertext = None
-                credential.api_key_last4 = None
-                credential.api_key_fingerprint = None
-                credential.key_version = 1
+            self._clear_key(credential)
 
         self.db.add(credential)
         await self.db.flush()

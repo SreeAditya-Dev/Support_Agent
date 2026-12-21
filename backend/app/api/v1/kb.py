@@ -38,6 +38,7 @@ from app.domain.schemas import (
     KbSourceCreate,
     KbSourceType,
 )
+from app.providers.base import ProviderUnavailableError
 from app.repositories import kb as kb_repo
 from app.services import ingestion, policy
 from app.services import retrieval as retrieval_service
@@ -316,7 +317,8 @@ async def reindex_all_documents(
             result = await ingestion.reindex_document(
                 db, org_id=org_id, document_id=document.id
             )
-        except ingestion.IngestionError:
+        except (ingestion.IngestionError, ProviderUnavailableError):
+            # A rate limit or outage on one document must not abandon the rest.
             failed += 1
             continue
         documents += 1

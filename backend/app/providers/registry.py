@@ -17,6 +17,7 @@ from app.providers.fake import (
     FakeGenerationProvider,
 )
 from app.providers.gemini_decision import GeminiDecisionProvider
+from app.providers.mistral_embed import MistralEmbeddingProvider
 from app.providers.nvidia_embed import NvidiaEmbeddingProvider
 from app.services.pricing import PRICES
 
@@ -37,6 +38,14 @@ def get_decision_provider() -> DecisionProvider:
 @lru_cache(maxsize=1)
 def get_embedding_provider() -> EmbeddingProvider:
     settings: Settings = get_settings()
+    if settings.embedding_provider == "live" and settings.embedding_vendor == "mistral":
+        return MistralEmbeddingProvider(
+            base_url=settings.mistral_base_url,
+            api_key=settings.mistral_api_key,
+            model_id=settings.mistral_embed_model,
+            dimensions=settings.embedding_dimensions,
+            price=PRICES.get(settings.mistral_embed_model),
+        )
     if settings.embedding_provider == "live":
         return NvidiaEmbeddingProvider(
             base_url=settings.nvidia_base_url,

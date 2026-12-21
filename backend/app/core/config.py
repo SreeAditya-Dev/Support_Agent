@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     # ---------- gemini ----------
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
-    gemini_decision_model: str = "gemini-decision-1"
+    gemini_decision_model: str = "gemini-decision-2"
     gemini_embed_model: str = "gemini-embedding-2"
 
     # ---------- anthropic ----------
@@ -75,6 +75,14 @@ class Settings(BaseSettings):
     nvidia_api_key: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     nvidia_embed_model: str = "nvidia/nemotron-3.5-embed-8b"
+
+    # ---------- mistral ----------
+    mistral_api_key: str = ""
+    mistral_base_url: str = "https://api.mistral.ai/v1"
+    mistral_embed_model: str = "mistral-embed"
+    # Which vendor serves EMBEDDING_PROVIDER=live. Switching it changes the vector space:
+    # existing documents must be reindexed (POST /kb/documents/reindex-all).
+    embedding_vendor: Literal["nvidia", "mistral"] = "nvidia"
 
     # ---------- retrieval / thresholds ----------
     embedding_dimensions: int = 1536

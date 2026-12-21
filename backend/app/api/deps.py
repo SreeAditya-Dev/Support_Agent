@@ -206,4 +206,6 @@ def require_capability(*capabilities: str) -> Callable[..., Awaitable[policy.Sub
             )
         return subject
 
+    # Read by tests/test_route_audit.py to prove every /admin/* route is gated.
+    dependency.required_capabilities = required  # type: ignore[attr-defined]
     return dependency

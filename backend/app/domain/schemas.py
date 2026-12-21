@@ -846,6 +846,7 @@ class ProviderKind(StrEnum):
     nvidia = "nvidia"
     azure_openai = "azure_openai"
     openai_compatible = "openai_compatible"
+    mistral = "mistral"
 
 
 class ProviderCredentialStatus(StrEnum):
@@ -970,12 +971,28 @@ class OverviewCounts(BaseModel):
     documents: int
 
 
+class BindingProblem(BaseModel):
+    """A configured model binding that cannot work right now."""
+
+    purpose: str
+    model_id: str
+    provider: str
+    reason: str
+
+
+class AutoTriageSetting(BaseModel):
+    """Owner switch: run Decision routing + knowledge answer on every new ticket."""
+
+    enabled: bool
+
+
 class OverviewRead(BaseModel):
     org: OrganizationRead
     budget: OverviewBudget
     bindings: list[ModelBindingRead]
     counts: OverviewCounts
     recent_audit: list[AuditLogRead]
+    auto_triage: bool = False
 
 
 class UsageLine(BaseModel):

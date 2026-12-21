@@ -28,10 +28,12 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DbSession, subject_org_id
 from app.api.v1.admin.deps import ModelsAdmin
 from app.domain.schemas import (
+    BindingProblem,
     BindingPurpose,
     BudgetStatusRead,
     ModelBindingRead,
@@ -42,6 +44,7 @@ from app.domain.schemas import (
     ProviderCredentialRead,
     ProviderCredentialUpdate,
 )
+from app.providers.resolver import binding_problems
 from app.services.provider_config import ProviderConfigService
 
 # Module-level Query() singletons to avoid B008 (function call in default arg)
@@ -66,6 +69,15 @@ async def list_providers(
     return await _service(db).list_credentials(subject_org_id(subject))
 
 
+@router.get("/model-bindings/problems", response_model=list[BindingProblem])
+async def list_binding_problems(subject: ModelsAdmin, db: DbSession) -> list[BindingProblem]:
+    """Bindings that cannot serve calls right now; the UI shows them to the owner on login."""
+    return [
+        BindingProblem(**problem)
+        for problem in await binding_problems(db, subject_org_id(subject))
+    ]
+
+
 @router.post(
     "/providers",
     response_model=ProviderCredentialRead,
@@ -76,14 +88,25 @@ async def create_provider(
     db: DbSession,
     payload: ProviderCredentialCreate,
 ) -> ProviderCredentialRead:
-    return await _service(db).create_credential(
-        org_id=subject_org_id(subject),
-        actor_id=subject.user_id,
-        kind=payload.kind,
-        label=payload.label,
-        base_url=payload.base_url,
-        api_key=payload.api_key,
-    )
+    try:
+        return await _service(db).create_credential(
+            org_id=subject_org_id(subject),
+            actor_id=subject.user_id,
+            kind=payload.kind,
+            label=payload.label,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except IntegrityError as exc:
+        # (org, kind, label) is unique; a bare 500 would skip CORS and look like "backend down".
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A provider with this kind and label already exists",
+        ) from exc
 
 
 @router.patch("/providers/{credential_id}", response_model=ProviderCredentialRead)
@@ -93,15 +116,20 @@ async def update_provider(
     credential_id: UUID,
     payload: ProviderCredentialUpdate,
 ) -> ProviderCredentialRead:
-    updated = await _service(db).update_credential(
-        org_id=subject_org_id(subject),
-        actor_id=subject.user_id,
-        credential_id=credential_id,
-        label=payload.label,
-        base_url=payload.base_url,
-        change_base_url=payload.change_base_url,
-        api_key=payload.api_key,
-    )
+    try:
+        updated = await _service(db).update_credential(
+            org_id=subject_org_id(subject),
+            actor_id=subject.user_id,
+            credential_id=credential_id,
+            label=payload.label,
+            base_url=payload.base_url,
+            change_base_url=payload.change_base_url,
+            api_key=payload.api_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Provider credential not found"

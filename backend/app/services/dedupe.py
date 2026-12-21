@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -51,6 +51,11 @@ logger = logging.getLogger(__name__)
 async def get_embedding_provider(session: AsyncSession, org_id: UUID):
     resolved = await resolve(session, org_id, "embedding")
     return embedding_provider_for(resolved)
+
+
+async def _current_embedding_model(session: AsyncSession, org_id: UUID) -> str:
+    """Id of the model that embeds for this org right now (binding, env or fake)."""
+    return (await resolve(session, org_id, "embedding")).model_id
 
 
 async def get_decision_provider(session: AsyncSession, org_id: UUID):
@@ -85,13 +90,18 @@ async def _ensure_ticket_embedding(
     *,
     org_id: UUID,
     ticket_id: UUID,
+    model: str,
 ) -> list[float]:
-    """Return the ticket embedding, computing and persisting it when missing.
+    """Return the ticket embedding, computing and persisting it when missing or stale.
 
-    Uses input_type="passage" (Nemotron indexing mode).
+    A stored vector is only reusable when it was made by ``model``: vectors from
+    different models live in different spaces and their cosine similarity means nothing.
+    A missing ``embedding_model`` (rows from before it was recorded) counts as stale.
+
+    Uses input_type="passage" (indexing mode).
     Records the embedding call in model_calls for cost tracking.
     """
-    if ticket.embedding is not None:
+    if ticket.embedding is not None and ticket.embedding_model == model:
         return list(ticket.embedding)
 
     text_to_embed = f"{ticket.subject}\n\n{ticket.body}"
@@ -113,8 +123,10 @@ async def _ensure_ticket_embedding(
     latency_ms = int((time.perf_counter() - t0) * 1000)
     vec = result.vectors[0]
 
-    # Persist back so future calls skip re-embedding.
+    # Persist back so future calls skip re-embedding, and remember which space it is in.
     ticket.embedding = vec
+    ticket.embedding_model = model
+    ticket.embedding_updated_at = datetime.now(UTC)
     await session.flush()
 
     # Record cost.
@@ -179,9 +191,13 @@ async def _cosine_candidates(
     query_vec: list[float],
     statuses: tuple[str, ...],
     limit: int,
+    model: str,
     scope: TicketScope | None = None,
 ) -> list[_Candidate]:
     """Return tickets ordered by cosine similarity (pgvector <=> operator).
+
+    Only tickets embedded by ``model`` are compared; a ticket still holding an older
+    model's vector is skipped until it is re-embedded (it is, the next time it is opened).
 
     `scope` is applied in the `WHERE` clause — before the `LIMIT` and therefore
     before the verification Decision call — so an out-of-department ticket is
@@ -208,6 +224,7 @@ async def _cosine_candidates(
             org_id = :org_id
             AND id != :source_id
             AND embedding IS NOT NULL
+            AND embedding_model = :model
             AND status IN ({status_placeholders})
             {scope_sql}
         ORDER BY embedding <=> CAST(:qvec AS vector)
@@ -219,6 +236,7 @@ async def _cosine_candidates(
         "qvec": vec_literal,
         "org_id": org_id,
         "source_id": source_ticket_id,
+        "model": model,
         "lim": limit,
         **scope_params,
     }
@@ -441,9 +459,10 @@ async def related_tickets(
     settings = get_settings()
     source_ticket_id = ticket.id
 
-    # 1. Ensure the source ticket has an embedding (passage mode for index).
+    # 1. Ensure the source ticket has an embedding from the current model (passage mode).
+    model = await _current_embedding_model(session, org_id)
     passage_vec = await _ensure_ticket_embedding(
-        session, ticket, org_id=org_id, ticket_id=source_ticket_id
+        session, ticket, org_id=org_id, ticket_id=source_ticket_id, model=model
     )
 
     # 2. Cosine search -- over-fetch 3x for re-ranking.
@@ -455,6 +474,7 @@ async def related_tickets(
         query_vec=passage_vec,
         statuses=statuses,
         limit=over_fetch,
+        model=model,
         scope=scope,
     )
 

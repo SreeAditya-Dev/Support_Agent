@@ -21,6 +21,14 @@ class ProviderUnavailableError(RuntimeError):
     """Transport/timeout/5xx failure — eligible for binding fallback."""
 
 
+class ModelBindingError(ProviderUnavailableError):
+    """The org's configured model cannot be used (deleted, disabled or unreadable key).
+
+    The message is written for people (it names the purpose and what to fix) and never
+    carries key material, so the API may show it as is.
+    """
+
+
 class ProviderContractError(RuntimeError):
     """The provider answered, but not according to the role's contract."""
 

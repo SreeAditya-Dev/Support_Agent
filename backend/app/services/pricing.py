@@ -29,8 +29,15 @@ PRICES: dict[str, ModelPrice] = {
     "claude-haiku-5-5": ModelPrice(input_per_mtok=1.00, output_per_mtok=5.00),
     # Gemini Flash class; the Decisions API returns no output tokens.
     "gemini-decision-1": ModelPrice(input_per_mtok=0.30, output_per_mtok=2.50),
+    # Gemini Decision 2 (Decisions API): $0.10 per 1M input tokens, zero output tokens.
+    "gemini-decision-2": ModelPrice(input_per_mtok=0.10, output_per_mtok=0.0),
+    # Gemini 3.5 Flash-Lite is deliberately absent: its list price is unverified, and a guess
+    # would make the budget guard lie. It shows as "Unpriced" until the binding sets a price.
     # NVIDIA NIM dev tier / self-hosted: tokens are recorded, spend is zero.
     "nvidia/nemotron-3.5-embed-8b": ModelPrice(input_per_mtok=0.0, output_per_mtok=0.0),
+    # Mistral Embed: $0.10 per 1M input tokens on the public list (verify before relying on it;
+    # a binding can carry its own price override).
+    "mistral-embed": ModelPrice(input_per_mtok=0.10, output_per_mtok=0.0),
     # Fake providers never bill.
     "fake-decision": ModelPrice(input_per_mtok=0.0, output_per_mtok=0.0),
     "fake-generation": ModelPrice(input_per_mtok=0.0, output_per_mtok=0.0),

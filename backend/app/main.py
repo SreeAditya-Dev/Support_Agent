@@ -10,8 +10,9 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api.v1.router import router as v1_router
@@ -20,6 +21,7 @@ from app.core.crypto import validate_startup
 from app.core.db import dispose_engine
 from app.core.logging import configure_logging
 from app.core.redis import close_redis
+from app.providers.base import ModelBindingError, ProviderUnavailableError
 
 configure_logging()
 settings = get_settings()
@@ -58,6 +60,28 @@ app.add_middleware(
 )
 
 app.include_router(v1_router)
+
+
+@app.exception_handler(ModelBindingError)
+async def model_binding_error(_: Request, exc: ModelBindingError) -> JSONResponse:
+    """The org's configured model is broken. Say so plainly (the text holds no secrets)."""
+    logger.warning("model binding unavailable: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(ProviderUnavailableError)
+async def provider_unavailable(_: Request, exc: ProviderUnavailableError) -> JSONResponse:
+    """A model provider is down or rate-limited.
+
+    Without this the error escapes as a bare 500, which skips the CORS middleware, so the
+    browser reports a CORS failure instead of the real problem. The specifics stay in the
+    log; the client gets a stable, retryable message.
+    """
+    logger.warning("model provider unavailable: %s", exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "A model provider is unavailable right now. Try again shortly."},
+    )
 
 
 @app.get("/", include_in_schema=False)

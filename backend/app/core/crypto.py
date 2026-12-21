@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -100,6 +101,26 @@ def _is_sensitive_key(key: str) -> bool:
     if lowered in {"has_key", "last4"}:
         return False
     return any(token in lowered for token in _SENSITIVE_KEY_TOKENS)
+
+
+_URL_SECRET = re.compile(
+    r"(?i)([?&](?:key|api[_-]?key|access[_-]?token|token|signature)=)[^&\s'\"]+"
+)
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+
+
+def scrub_secrets(text: str, *secrets: str | None) -> str:
+    """Remove credentials from free text before it is shown, logged or stored.
+
+    ``httpx`` puts the full request URL in its exception text, so a provider that takes its key
+    as a query parameter (``?key=...``) leaks it the moment an error is displayed. This masks
+    the exact secrets passed in, ``key=``/``token=`` style query values, and bearer tokens.
+    """
+    for secret in secrets:
+        if secret and len(secret) >= 4:
+            text = text.replace(secret, REDACTED)
+    text = _URL_SECRET.sub(rf"\1{REDACTED}", text)
+    return _BEARER.sub(rf"\1 {REDACTED}", text)
 
 
 def redact_key_fields(value: Any) -> Any:

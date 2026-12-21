@@ -41,10 +41,7 @@ async def db() -> AsyncIterator[AsyncSession]:
     transaction = await connection.begin()
     
     session = AsyncSession(bind=connection, expire_on_commit=False)
-    
-    # Set org scope (required for RLS)
-    await session.execute(text("SET app.current_org_id = '00000000-0000-0000-0000-000000000000'"))
-    
+
     try:
         yield session
     finally:
@@ -64,6 +61,9 @@ async def test_org(db: AsyncSession) -> Organization:
     )
     db.add(org)
     await db.flush()
+    # Scope the transaction to the org so FORCE RLS policies on the provider
+    # tables accept these owner-role test inserts (app/core/db.py:set_org_id).
+    await db.execute(text(f"SET LOCAL app.org_id = '{org.id}'"))
     return org
 
 

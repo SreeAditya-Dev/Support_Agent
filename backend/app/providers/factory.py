@@ -22,11 +22,12 @@ from app.providers.fake import (
     FakeGenerationProvider,
 )
 from app.providers.gemini_decision import GeminiDecisionProvider
+from app.providers.mistral_embed import MistralEmbeddingProvider
 from app.providers.nvidia_embed import NvidiaEmbeddingProvider
 from app.providers.openai_compatible import OpenAICompatibleProvider
 from app.providers.resolver import ResolvedModel
 
-_GENERIC_KINDS = frozenset({"openai", "nvidia", "azure_openai", "openai_compatible"})
+_GENERIC_KINDS = frozenset({"openai", "nvidia", "azure_openai", "openai_compatible", "mistral"})
 
 
 def _openai_like(resolved: ResolvedModel) -> OpenAICompatibleProvider:
@@ -87,6 +88,14 @@ def embedding_provider_for(resolved: ResolvedModel) -> EmbeddingProvider:
     """Build a provider implementing ``embed()`` for the resolved model."""
     if resolved.source == "fake" or resolved.kind == "fake":
         return FakeEmbeddingProvider()
+    if resolved.kind == "mistral":
+        # Native adapter: pads mistral-embed's 1024 dims to the 1536-wide index.
+        return MistralEmbeddingProvider(
+            base_url=resolved.base_url,
+            api_key=resolved.api_key,
+            model_id=resolved.model_id,
+            price=resolved.price,
+        )
     if resolved.kind == "nvidia" and resolved.source == "env":
         return NvidiaEmbeddingProvider(
             base_url=resolved.base_url,

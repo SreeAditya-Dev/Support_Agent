@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import time
 from typing import Any
 from uuid import UUID
@@ -19,7 +20,7 @@ from uuid import UUID
 import httpx
 
 from app.core.config import get_settings
-from app.core.crypto import CryptoError, DecryptionError
+from app.core.crypto import CryptoError, DecryptionError, decrypt, scrub_secrets
 from app.domain.models import ProviderCredential
 from app.domain.schemas import (
     BindingPurpose,
@@ -38,6 +39,7 @@ from app.providers.factory import (
     embedding_provider_for,
     generation_provider_for,
 )
+from app.providers.gemini_decision import is_native_decision_model
 from app.providers.resolver import ResolvedModel, resolve
 from app.repositories import audit as audit_repo
 from app.repositories import bindings as bindings_repo
@@ -106,9 +108,11 @@ def validate_base_url(base_url: str | None) -> str | None:
             addr = ipaddress.ip_address(ip)
         except ValueError:
             continue
-        if (addr.is_private or addr.is_loopback or addr.is_link_local) and not (
-            _is_dev() and addr.is_loopback
-        ):
+        if _is_dev() and addr.is_loopback:
+            # A local model server is the point of the dev exemption. ``::1`` is
+            # also `is_reserved`, so the check below has to be skipped too.
+            continue
+        if addr.is_private or addr.is_loopback or addr.is_link_local:
             raise ValueError(f"base_url resolves to private/loopback address {ip}")
         if addr.is_multicast or addr.is_reserved or addr.is_unspecified:
             raise ValueError(f"base_url resolves to reserved address {ip}")
@@ -120,17 +124,19 @@ def validate_base_url(base_url: str | None) -> str | None:
 # Discovery adapters (§8.1)
 # --------------------------------------------------------------------------- #
 
+# Image, speech and music models also advertise generateContent but cannot answer a ticket.
+_NON_TEXT_GEMINI = re.compile(r"(?i)(tts|image|transcribe|lyria|nano-banana|omni)")
+
+
 async def _discover_google(
     client: httpx.AsyncClient, base_url: str, api_key: str, purpose: BindingPurpose | None
 ) -> list[ModelCatalogEntry]:
     """Google Generative Language API: GET /models with supportedGenerationMethods."""
     url = f"{base_url.rstrip('/')}/models"
     headers = {"x-goog-api-key": api_key}
-    params: dict[str, Any] = {}
-    if purpose == BindingPurpose.embedding:
-        params["filter"] = "supportedGenerationMethods:embedContent"
-    elif purpose in (BindingPurpose.generation, BindingPurpose.decision):
-        params["filter"] = "supportedGenerationMethods:generateContent"
+    # No server-side filter exists (an unknown `filter` parameter is an HTTP 400); one page of
+    # up to 1000 models is enough, and `supportedGenerationMethods` is filtered below.
+    params: dict[str, Any] = {"pageSize": 1000}
 
     try:
         resp = await client.get(url, headers=headers, params=params, timeout=10.0)
@@ -149,7 +155,11 @@ async def _discover_google(
         if "embedContent" in methods:
             purposes.append(BindingPurpose.embedding)
         if "generateContent" in methods:
-            purposes.extend([BindingPurpose.generation, BindingPurpose.decision])
+            if _NON_TEXT_GEMINI.search(model_id):
+                continue  # image / speech / music: cannot answer or route a ticket
+            purposes.extend(
+                [BindingPurpose.generation, BindingPurpose.decision, BindingPurpose.groundedness]
+            )
         if not purposes and purpose is not None:
             purposes = [purpose]  # hint-only fallback
         entries.append(
@@ -241,6 +251,7 @@ DISCOVERY_ADAPTERS: dict[str, Any] = {
     "anthropic": _discover_anthropic,
     "openai": _discover_openai_compatible,
     "nvidia": _discover_openai_compatible,
+    "mistral": _discover_openai_compatible,
     "azure_openai": _discover_openai_compatible,
     "openai_compatible": _discover_openai_compatible,
 }
@@ -286,9 +297,39 @@ CURATED_CATALOG: list[ModelCatalogEntry] = [
         context_window=None, dimensions=1536,
     ),
     ModelCatalogEntry(
+        id="gemini-3.5-flash-lite", label="Gemini 3.5 Flash-Lite",
+        purposes=[BindingPurpose.generation, BindingPurpose.decision, BindingPurpose.groundedness],
+        source="catalog", context_window=1048576,
+    ),
+    ModelCatalogEntry(
+        id="gemini-3.5-flash", label="Gemini 3.5 Flash",
+        purposes=[BindingPurpose.generation, BindingPurpose.decision, BindingPurpose.groundedness],
+        source="catalog", context_window=1048576,
+    ),
+    ModelCatalogEntry(
+        id="mistral-embed", label="Mistral Embed",
+        purposes=[BindingPurpose.embedding], source="catalog",
+        context_window=None, dimensions=1024,  # padded to 1536 by the adapter
+    ),
+    ModelCatalogEntry(
+        id="mistral-large-latest", label="Mistral Large",
+        purposes=[BindingPurpose.generation, BindingPurpose.decision],
+        source="catalog", context_window=128000,
+    ),
+    ModelCatalogEntry(
+        id="mistral-small-latest", label="Mistral Small",
+        purposes=[BindingPurpose.generation, BindingPurpose.decision],
+        source="catalog", context_window=128000,
+    ),
+    ModelCatalogEntry(
         id="claude-haiku-5-5", label="Claude Haiku 5.5",
         purposes=[BindingPurpose.generation], source="catalog",
         context_window=200000,
+    ),
+    ModelCatalogEntry(
+        id="gemini-decision-2", label="Gemini Decision 2",
+        purposes=[BindingPurpose.decision, BindingPurpose.groundedness],
+        source="catalog", context_window=262144,
     ),
     ModelCatalogEntry(
         id="gemini-decision-1", label="Gemini Decision 1",
@@ -343,7 +384,7 @@ async def _verify_generation(
             provider=resolved.kind,
             passed=False,
             latency_ms=latency_ms,
-            detail=str(exc)[:200],
+            detail=scrub_secrets(str(exc), resolved.api_key)[:200],
         )
 
 
@@ -416,7 +457,7 @@ async def _verify_decision(
             provider=resolved.kind,
             passed=False,
             latency_ms=latency_ms,
-            detail=f"contract error: {exc}",
+            detail=scrub_secrets(f"contract error: {exc}", resolved.api_key),
         )
     except Exception as exc:
         latency_ms = int((time.perf_counter() - start) * 1000)
@@ -426,7 +467,7 @@ async def _verify_decision(
             provider=resolved.kind,
             passed=False,
             latency_ms=latency_ms,
-            detail=str(exc)[:200],
+            detail=scrub_secrets(str(exc), resolved.api_key)[:200],
         )
 
 
@@ -499,7 +540,7 @@ async def _verify_embedding(
             provider=resolved.kind,
             passed=False,
             latency_ms=latency_ms,
-            detail=f"contract error: {exc}",
+            detail=scrub_secrets(f"contract error: {exc}", resolved.api_key),
         )
     except Exception as exc:
         latency_ms = int((time.perf_counter() - start) * 1000)
@@ -509,7 +550,7 @@ async def _verify_embedding(
             provider=resolved.kind,
             passed=False,
             latency_ms=latency_ms,
-            detail=str(exc)[:200],
+            detail=scrub_secrets(str(exc), resolved.api_key)[:200],
         )
 
 
@@ -908,7 +949,11 @@ class ProviderConfigService:
         # (plan §8.6). Generation/embedding carry no calibration contract.
         calibrated = True
         if str(purpose) in ("decision", "groundedness"):
-            calibrated = credential is not None and credential.kind == "google"
+            calibrated = (
+                credential is not None
+                and credential.kind == "google"
+                and is_native_decision_model(binding.model_id)
+            )
         return ModelBindingRead(
             purpose=purpose,  # type: ignore[arg-type]
             model_id=binding.model_id,
@@ -934,6 +979,14 @@ class ProviderConfigService:
 
     @staticmethod
     def _credential_read(row: ProviderCredential) -> ProviderCredentialRead:
+        status, last_error = row.status, row.last_error
+        if row.api_key_ciphertext and status != "disabled":
+            try:
+                decrypt(row.api_key_ciphertext, row.key_version)
+            except CryptoError:
+                # A stale "Verified" would hide that every call with this key now fails.
+                status = "error"
+                last_error = "The saved key cannot be read. Enter the API key again."
         return ProviderCredentialRead(
             id=row.id,
             org_id=row.org_id,
@@ -944,9 +997,9 @@ class ProviderConfigService:
             last4=row.api_key_last4,
             fingerprint=row.api_key_fingerprint,
             key_version=row.key_version,
-            status=row.status,  # type: ignore[arg-type]
+            status=status,  # type: ignore[arg-type]
             last_checked_at=row.last_checked_at.isoformat() if row.last_checked_at else None,
-            last_error=row.last_error,
+            last_error=last_error,
             extra=row.extra or {},
             created_at=row.created_at,
             updated_at=row.updated_at,

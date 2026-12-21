@@ -157,13 +157,63 @@ async def test_ensure_embedding_skips_when_present() -> None:
     from app.services.dedupe import _ensure_ticket_embedding
 
     ticket = _make_ticket(embedding=[0.5] * 1536)
+    ticket.embedding_model = "mistral-embed"
     session = AsyncMock()
 
     with patch("app.services.dedupe.get_embedding_provider") as mock_prov:
-        vec = await _ensure_ticket_embedding(session, ticket, org_id=uuid.uuid4(), ticket_id=ticket.id)
+        vec = await _ensure_ticket_embedding(
+            session, ticket, org_id=uuid.uuid4(), ticket_id=ticket.id, model="mistral-embed"
+        )
 
     mock_prov.assert_not_called()
     assert len(vec) == 1536
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_model", ["nvidia/nemotron-3.5-embed-8b", None])
+async def test_ensure_embedding_recomputes_when_the_model_changed(stored_model: str | None) -> None:
+    """A vector from another model (or from before the model was recorded) is stale."""
+    from app.services.dedupe import _ensure_ticket_embedding
+
+    ticket = _make_ticket(embedding=[0.5] * 1536)
+    ticket.embedding_model = stored_model
+    session = AsyncMock()
+    session.flush = AsyncMock()
+    mock_provider = AsyncMock()
+    mock_provider.embed = AsyncMock(return_value=_make_embedding_result())
+
+    with patch("app.services.dedupe.get_embedding_provider", return_value=mock_provider):
+        with patch("app.services.dedupe.mc_repo") as mock_mc:
+            mock_mc.record = AsyncMock()
+            await _ensure_ticket_embedding(
+                session, ticket, org_id=uuid.uuid4(), ticket_id=ticket.id, model="mistral-embed"
+            )
+
+    mock_provider.embed.assert_called_once()
+    assert ticket.embedding_model == "mistral-embed"
+    assert ticket.embedding_updated_at is not None
+
+
+@pytest.mark.asyncio
+async def test_candidate_search_only_compares_tickets_from_the_same_model() -> None:
+    from app.services.dedupe import _cosine_candidates
+
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=MagicMock(all=lambda: []))
+
+    await _cosine_candidates(
+        session,
+        org_id=uuid.uuid4(),
+        source_ticket_id=uuid.uuid4(),
+        query_vec=[0.1] * 1536,
+        statuses=("open",),
+        limit=5,
+        model="mistral-embed",
+    )
+
+    statement, params = session.execute.call_args.args
+    assert "embedding_model = :model" in str(statement)
+    assert params["model"] == "mistral-embed"
 
 
 @pytest.mark.asyncio
@@ -182,7 +232,7 @@ async def test_ensure_embedding_computes_when_null() -> None:
         with patch("app.services.dedupe.mc_repo") as mock_mc:
             mock_mc.record = AsyncMock()
             vec = await _ensure_ticket_embedding(
-                session, ticket, org_id=uuid.uuid4(), ticket_id=ticket.id
+                session, ticket, org_id=uuid.uuid4(), ticket_id=ticket.id, model="fake-embedding"
             )
 
     mock_provider.embed.assert_called_once()
