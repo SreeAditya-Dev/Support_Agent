@@ -135,7 +135,7 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 ## Database and infra
 
 - `backend/app/core/db.py` accepts a plain `postgresql://…` URL, rewrites it for asyncpg, strips libpq-only params (`sslmode`, `channel_binding`), and disables asyncpg statement caching when the host contains `-pooler` (Neon PgBouncer). Pass the Neon URL as-is; do not hand-edit the driver or re-enable the cache.
-- A live Neon Postgres 18.7 + pgvector 0.8.7 and Redis Cloud 8.8 are configured in root `.env` and verified by `verify_infra.py` (schema already created by `init_db.py`). First connect is slow: Neon cold ~4–5 s, Redis TLS ~1.5 s — don't diagnose those as failures.
+- A live Neon Postgres 18.7 + pgvector 0.8.7 and Upstash Redis (TLS) are configured in root `.env` and verified by `verify_infra.py` (schema already created by `init_db.py`). First connect is slow: Neon cold ~4–5 s, Redis TLS ~1.5 s — don't diagnose those as failures.
 - Schema: `backend/alembic/versions/0001_initial_schema.py` mirrors
   `backend/scripts/init_db.py` (extensions `vector`/`pg_trgm`/`pgcrypto`, ten tables,
   HNSW + GIN indexes) with `IF NOT EXISTS`, so `alembic upgrade head` is a safe no-op on

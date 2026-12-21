@@ -7,6 +7,30 @@ what it cannot confidently solve.
 > Status: **Week 0 scaffold** — routing spike is live end-to-end. Auth, Postgres,
 > and KB admin land in Weeks 1–2. See [`PLAN.md`](./PLAN.md) for the full design.
 
+## Architecture
+
+Click any diagram for its full-size HTML version. More detail, including the model ladder and data model, is in [`docs/architecture.md`](./docs/architecture.md); the Q&A and decisions behind it are in [`docs/brain.md`](./docs/brain.md).
+
+**System overview**
+
+[![System overview](docs/diagrams/01-system-overview.png)](docs/diagrams/01-system-overview.html)
+
+**What every model-calling request passes**
+
+[![Request guardrails](docs/diagrams/02-request-guardrails.png)](docs/diagrams/02-request-guardrails.html)
+
+**One ticket, from creation to an agent's reply**
+
+[![Ticket lifecycle](docs/diagrams/03-ticket-lifecycle.png)](docs/diagrams/03-ticket-lifecycle.html)
+
+**How a draft answer is made, and when it is refused**
+
+[![AI answer pipeline](docs/diagrams/04-ai-answer-pipeline.png)](docs/diagrams/04-ai-answer-pipeline.html)
+
+**Where each piece runs**
+
+[![Deployment](docs/diagrams/05-deployment.png)](docs/diagrams/05-deployment.html)
+
 ## Quick start
 
 Two terminals.

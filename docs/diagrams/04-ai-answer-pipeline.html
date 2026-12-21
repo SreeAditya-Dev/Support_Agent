@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>How a draft answer is made, and when it is refused</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;
+      --color-ink:     #f5f5f5;
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1320px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">AI answer pipeline · as built</p>
+    <h1>How a draft answer is made, and when it is refused</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 744" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="ai-answer-pipeline-dark-title ai-answer-pipeline-dark-desc">
+        <title id="ai-answer-pipeline-dark-title">How a draft answer is made, and when it is refused</title>
+        <desc id="ai-answer-pipeline-dark-desc">Flowchart of the AI answer pipeline: ticket text is cleaned, used for retrieval, cleaned again as chunks, answered with citations, and only becomes a pending draft when the citation check and the groundedness gate pass; otherwise it is escalated with no draft.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#2d3142"/>
+
+        <!-- Arrows (drawn first, behind nodes) -->
+        <!-- Main path, row 1 -->
+        <line x1="248" y1="120" x2="288" y2="120" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="496" y1="120" x2="536" y2="120" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="744" y1="120" x2="784" y2="120" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="992" y1="120" x2="1032" y2="120" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Generate -> Citation check -->
+        <line x1="1184" y1="176" x2="1184" y2="304" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Citation check -> Groundedness gate -->
+        <line x1="1032" y1="360" x2="992" y2="360" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Gate PASS -> Draft (accent) -->
+        <line x1="842" y1="440" x2="842" y2="520" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+
+        <!-- Refusal routes (dashed) into Escalated -->
+        <line x1="560" y1="176" x2="560" y2="304" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <path d="M 1096 176 V 232 Q 1096 240 1088 240 H 608 Q 600 240 600 248 V 304" fill="none" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <line x1="692" y1="360" x2="616" y2="360" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+
+        <!-- Arrow labels -->
+        <rect x="472" y="226" width="80" height="16" rx="2" fill="#2d3142"/>
+        <text x="512" y="238" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">NO CHUNKS</text>
+
+        <rect x="806" y="216" width="84" height="16" rx="2" fill="#2d3142"/>
+        <text x="848" y="228" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">NO CONTEXT</text>
+
+        <rect x="632" y="336" width="44" height="16" rx="2" fill="#2d3142"/>
+        <text x="654" y="348" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">FAIL</text>
+
+        <rect x="850" y="472" width="44" height="16" rx="2" fill="#2d3142"/>
+        <text x="872" y="484" fill="#f08a59" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">PASS</text>
+
+        <!-- Row 1: ticket -> clean -> retrieve -> clean -> generate -->
+        <rect x="40" y="64" width="208" height="112" rx="20" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <text x="144" y="92" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Ticket text</text>
+        <text x="144" y="112" fill="#f5f5f5" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">UNTRUSTED INPUT</text>
+        <text x="144" y="128" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">subject + body +</text>
+        <text x="144" y="144" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">last 2 public messages</text>
+
+        <rect x="288" y="64" width="208" height="112" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="392" y="92" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Clean the query</text>
+        <text x="392" y="112" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">fold look-alike characters</text>
+        <text x="392" y="128" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">strip injection spans,</text>
+        <text x="392" y="144" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">some multilingual too</text>
+        <text x="392" y="160" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">then redact PII</text>
+
+        <rect x="536" y="64" width="208" height="112" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="640" y="92" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Hybrid retrieval</text>
+        <text x="640" y="112" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">pgvector + full-text</text>
+        <text x="640" y="128" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">merged by RRF</text>
+        <text x="640" y="144" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">caller's department scope,</text>
+        <text x="640" y="160" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">filtered before ranking</text>
+
+        <rect x="784" y="64" width="208" height="112" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="888" y="92" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Clean each chunk</text>
+        <text x="888" y="112" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">same cleaning as the query</text>
+        <text x="888" y="128" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">a poisoned document is</text>
+        <text x="888" y="144" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">an indirect injection</text>
+        <text x="888" y="160" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">gate sees cleaned chunks</text>
+
+        <rect x="1032" y="64" width="208" height="112" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="1136" y="92" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Generate</text>
+        <text x="1136" y="112" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">answers ONLY from chunks,</text>
+        <text x="1136" y="128" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">cites each claim as [n],</text>
+        <text x="1136" y="144" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">else "insufficient context"</text>
+
+        <!-- Row 2: citation check -> gate -> escalated -->
+        <rect x="1032" y="304" width="208" height="112" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="1136" y="332" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Citation check</text>
+        <text x="1136" y="352" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">every [n] must point to</text>
+        <text x="1136" y="368" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">a retrieved chunk;</text>
+        <text x="1136" y="384" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">none valid = fail</text>
+
+        <polygon points="842,280 992,360 842,440 692,360" fill="rgba(240,138,89,0.08)" stroke="#f08a59" stroke-width="1"/>
+        <text x="842" y="342" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Groundedness gate</text>
+        <text x="842" y="359" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">Decision model scores</text>
+        <text x="842" y="375" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">P(supported) ≥ 0.85</text>
+        <text x="842" y="391" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">and citations ok</text>
+
+        <rect x="408" y="304" width="208" height="112" rx="20" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <text x="512" y="332" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Escalated</text>
+        <text x="512" y="352" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">no draft is shown;</text>
+        <text x="512" y="368" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">the agent writes</text>
+        <text x="512" y="384" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">the reply</text>
+
+        <!-- Row 3: draft -->
+        <rect x="682" y="520" width="320" height="96" rx="20" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <text x="842" y="548" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Draft saved as "pending"</text>
+        <text x="842" y="568" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">shown to the agent, who must accept it</text>
+        <text x="842" y="584" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">nothing reaches the customer automatically</text>
+
+        <!-- Callout (margin, bottom-left) -->
+        <text x="40" y="556" fill="#f5f5f5" font-size="16" font-style="italic" font-family="'Instrument Serif', serif">Detection is pattern-based; the citation check, the</text>
+        <text x="40" y="578" fill="#f5f5f5" font-size="16" font-style="italic" font-family="'Instrument Serif', serif">groundedness gate and the agent's accept step are</text>
+        <text x="40" y="600" fill="#f5f5f5" font-size="16" font-style="italic" font-family="'Instrument Serif', serif">the real defence.</text>
+        <path d="M 376 576 Q 640 590 760 396" fill="none" stroke="rgba(245,245,245,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="760" cy="396" r="2" fill="#f5f5f5"/>
+
+        <!-- Legend -->
+        <line x1="40" y1="656" x2="1240" y2="656" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <text x="40" y="676" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND · SHAPE CARRIES TYPE</text>
+
+        <rect x="40" y="692" width="28" height="14" rx="7" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <text x="76" y="703" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Start / end (oval)</text>
+
+        <rect x="216" y="692" width="28" height="14" rx="2" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="252" y="703" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Step (rectangle)</text>
+
+        <polygon points="396,699 410,692 424,699 410,706" fill="rgba(240,138,89,0.08)" stroke="#f08a59" stroke-width="1"/>
+        <text x="432" y="703" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Decision (diamond), focal</text>
+
+        <line x1="620" y1="699" x2="652" y2="699" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="660" y="703" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Main path</text>
+
+        <line x1="780" y1="699" x2="812" y2="699" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <text x="820" y="703" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Refusal route (escalate)</text>
+
+        <line x1="1020" y1="699" x2="1052" y2="699" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="1060" y="703" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Passes the gate</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

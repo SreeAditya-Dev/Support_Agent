@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>One ticket, from creation to an agent's reply · Sequence</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;
+      --color-ink:     #f5f5f5;
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Ticket lifecycle · as built</p>
+    <h1>One ticket, from creation to an agent's reply</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 900" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="ticket-lifecycle-title ticket-lifecycle-desc">
+      <title id="ticket-lifecycle-title">One ticket, from creation to an agent's reply</title>
+      <desc id="ticket-lifecycle-desc">Sequence of one support ticket: the requester posts it, the API saves it and queues a job, a worker routes it and drafts a grounded reply with the models, and an agent claims the ticket and accepts or rejects the draft.</desc>
+      <defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+      <rect width="100%" height="100%" fill="#2d3142"/>
+      <!-- Lifelines -->
+      <line x1="116" y1="104" x2="116" y2="784" stroke="rgba(245,245,245,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="288" y1="104" x2="288" y2="784" stroke="rgba(245,245,245,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="460" y1="104" x2="460" y2="784" stroke="rgba(245,245,245,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="668" y1="104" x2="668" y2="784" stroke="rgba(245,245,245,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+      <line x1="868" y1="104" x2="868" y2="784" stroke="rgba(245,245,245,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+      <!-- OPT fragment: stages 1 and 2 run only when an owner switch is on -->
+      <rect x="624" y="324" width="288" height="240" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <rect x="624" y="324" width="48" height="20" rx="2" fill="#2d3142" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="648" y="338" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OPT</text>
+      <text x="636" y="366" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" letter-spacing="0.02em">[owner switch on · default OFF]</text>
+      <line x1="116" y1="148" x2="460" y2="148" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="324" y="124" width="100" height="16" rx="2" fill="#2d3142"/>
+      <text x="374" y="136" fill="#739fdf" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">POST /TICKETS</text>
+      <line x1="460" y1="188" x2="116" y2="188" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+      <rect x="330" y="164" width="88" height="16" rx="2" fill="#2d3142"/>
+      <text x="374" y="176" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">201 CREATED</text>
+      <line x1="460" y1="240" x2="668" y2="240" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="520" y="216" width="88" height="16" rx="2" fill="#2d3142"/>
+      <text x="564" y="228" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">ENQUEUE JOB</text>
+      <line x1="668" y1="404" x2="868" y2="404" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="710" y="380" width="116" height="16" rx="2" fill="#2d3142"/>
+      <text x="768" y="392" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">STAGE 1 · ROUTE</text>
+      <line x1="868" y1="444" x2="668" y2="444" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+      <rect x="724" y="420" width="88" height="16" rx="2" fill="#2d3142"/>
+      <text x="768" y="432" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">TEAM + BAND</text>
+      <line x1="668" y1="500" x2="868" y2="500" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <rect x="710" y="476" width="116" height="16" rx="2" fill="#2d3142"/>
+      <text x="768" y="488" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">STAGE 2 · DRAFT</text>
+      <line x1="868" y1="540" x2="668" y2="540" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <rect x="724" y="516" width="88" height="16" rx="2" fill="#2d3142"/>
+      <text x="768" y="528" fill="#f08a59" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">GATE PASSED</text>
+      <line x1="288" y1="612" x2="460" y2="612" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="330" y="588" width="88" height="16" rx="2" fill="#2d3142"/>
+      <text x="374" y="600" fill="#739fdf" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">OPEN TICKET</text>
+      <line x1="460" y1="652" x2="288" y2="652" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <rect x="318" y="628" width="112" height="16" rx="2" fill="#2d3142"/>
+      <text x="374" y="640" fill="#f08a59" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">TICKET + DRAFT</text>
+      <line x1="288" y1="700" x2="460" y2="700" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="330" y="676" width="88" height="16" rx="2" fill="#2d3142"/>
+      <text x="374" y="688" fill="#739fdf" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">POST /CLAIM</text>
+      <line x1="288" y1="744" x2="460" y2="744" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <rect x="314" y="720" width="120" height="16" rx="2" fill="#2d3142"/>
+      <text x="374" y="732" fill="#739fdf" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">ACCEPT / REJECT</text>
+      <!-- Notes -->
+      <rect x="476" y="128" width="176" height="40" rx="4" fill="#2d3142"/>
+      <rect x="476" y="128" width="176" height="40" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="484" y="144" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif"><tspan fill="#f5f5f5" font-weight="600">Postgres:</tspan> ticket saved,</text>
+      <text x="484" y="158" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">then 201 straight away.</text>
+      <rect x="476" y="252" width="176" height="56" rx="4" fill="#2d3142"/>
+      <rect x="476" y="252" width="176" height="56" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.30)" stroke-dasharray="4,3" stroke-width="1"/>
+      <text x="484" y="268" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">No worker heartbeat, or</text>
+      <text x="484" y="282" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Redis down? The API runs</text>
+      <text x="484" y="296" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">the same job itself.</text>
+      <rect x="936" y="376" width="304" height="56" rx="4" fill="#2d3142"/>
+      <rect x="936" y="376" width="304" height="56" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="944" y="392" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Injection text stripped, PII redacted,</text>
+      <text x="944" y="406" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">then Decision picks the team. Confidence</text>
+      <text x="944" y="420" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">+ margin give a band: auto, review, human.</text>
+      <rect x="936" y="440" width="304" height="40" rx="4" fill="#2d3142"/>
+      <rect x="936" y="440" width="304" height="40" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="944" y="456" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif"><tspan fill="#f5f5f5" font-weight="600">Postgres:</tspan> team + department saved for</text>
+      <text x="944" y="470" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">auto and review only. Human assigns none.</text>
+      <rect x="936" y="492" width="304" height="68" rx="4" fill="#2d3142"/>
+      <rect x="936" y="492" width="304" height="68" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="944" y="508" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Only if routing was confident, or is off.</text>
+      <text x="944" y="522" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Retrieve org-wide + this department's</text>
+      <text x="944" y="536" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">knowledge, write with [n] citations, check</text>
+      <text x="944" y="550" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">them, then the gate: groundedness ≥ 0.85.</text>
+      <rect x="936" y="576" width="304" height="40" rx="4" fill="#2d3142"/>
+      <rect x="936" y="576" width="304" height="40" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="944" y="592" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif"><tspan fill="#f5f5f5" font-weight="600">Postgres:</tspan> pass saves the draft as pending;</text>
+      <text x="944" y="606" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">fail marks it escalated, no draft shown.</text>
+      <rect x="476" y="680" width="180" height="40" rx="4" fill="#2d3142"/>
+      <rect x="476" y="680" width="180" height="40" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="484" y="696" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Atomic: 409 if another</text>
+      <text x="484" y="710" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">agent took it first.</text>
+      <rect x="476" y="728" width="180" height="68" rx="4" fill="#2d3142"/>
+      <rect x="476" y="728" width="180" height="68" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="484" y="744" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Accept (editable) adds a</text>
+      <text x="484" y="758" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">public reply; reject needs</text>
+      <text x="484" y="772" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">a reason. Both write a</text>
+      <text x="484" y="786" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif"><tspan fill="#f5f5f5" font-weight="600">Postgres:</tspan> feedback row.</text>
+      <!-- Callout: the two owner switches -->
+      <path d="M 928 646 Q 902 620 900 568" fill="none" stroke="rgba(245,245,245,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+      <circle cx="900" cy="564" r="2" fill="#f5f5f5"/>
+      <text x="936" y="656" fill="#f5f5f5" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">Both owner switches off (the default)?</text>
+      <text x="936" y="676" fill="#f5f5f5" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">Stages 1 and 2 never run, and agents</text>
+      <text x="936" y="696" fill="#f5f5f5" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">claim tickets by hand.</text>
+      <!-- Lifeline heads -->
+      <rect x="40" y="40" width="152" height="64" rx="6" fill="#2d3142"/>
+      <rect x="40" y="40" width="152" height="64" rx="6" fill="rgba(191,192,192,0.10)" stroke="#949eb2" stroke-width="1"/>
+      <rect x="48" y="46" width="40" height="16" rx="2" fill="transparent" stroke="rgba(148,158,178,0.40)" stroke-width="0.8"/>
+      <text x="68" y="58" fill="#949eb2" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">WEB</text>
+      <text x="116" y="80" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Requester</text>
+      <text x="116" y="96" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">browser</text>
+      <rect x="212" y="40" width="152" height="64" rx="6" fill="#2d3142"/>
+      <rect x="212" y="40" width="152" height="64" rx="6" fill="rgba(191,192,192,0.10)" stroke="#949eb2" stroke-width="1"/>
+      <rect x="220" y="46" width="40" height="16" rx="2" fill="transparent" stroke="rgba(148,158,178,0.40)" stroke-width="0.8"/>
+      <text x="240" y="58" fill="#949eb2" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">WEB</text>
+      <text x="288" y="80" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Agent</text>
+      <text x="288" y="96" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">browser</text>
+      <rect x="384" y="40" width="152" height="64" rx="6" fill="#2d3142"/>
+      <rect x="384" y="40" width="152" height="64" rx="6" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+      <rect x="392" y="46" width="40" height="16" rx="2" fill="transparent" stroke="rgba(245,245,245,0.30)" stroke-width="0.8"/>
+      <text x="412" y="58" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">API</text>
+      <text x="460" y="80" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">API</text>
+      <text x="460" y="96" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">FastAPI</text>
+      <rect x="592" y="40" width="152" height="64" rx="6" fill="#2d3142"/>
+      <rect x="592" y="40" width="152" height="64" rx="6" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+      <rect x="600" y="46" width="52" height="16" rx="2" fill="transparent" stroke="rgba(245,245,245,0.30)" stroke-width="0.8"/>
+      <text x="626" y="58" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">QUEUE</text>
+      <text x="668" y="80" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Queue + Worker</text>
+      <text x="668" y="96" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">Upstash Redis + Arq</text>
+      <rect x="792" y="40" width="152" height="64" rx="6" fill="#2d3142"/>
+      <rect x="792" y="40" width="152" height="64" rx="6" fill="rgba(245,245,245,0.04)" stroke="#f5f5f5" stroke-width="1"/>
+      <rect x="800" y="46" width="32" height="16" rx="2" fill="transparent" stroke="rgba(245,245,245,0.30)" stroke-width="0.8"/>
+      <text x="816" y="58" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.04em">AI</text>
+      <text x="868" y="80" fill="#f5f5f5" font-size="14" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Models</text>
+      <text x="868" y="96" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle">Decision · draft</text>
+      <!-- Legend -->
+      <line x1="40" y1="832" x2="1240" y2="832" stroke="rgba(245,245,245,0.12)" stroke-width="0.8"/>
+      <text x="40" y="852" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
+      <line x1="40" y1="878" x2="68" y2="878" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+      <text x="76" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Browser call</text>
+      <line x1="184" y1="878" x2="212" y2="878" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <text x="220" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Internal call</text>
+      <line x1="336" y1="878" x2="364" y2="878" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+      <text x="372" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Return</text>
+      <line x1="452" y1="878" x2="480" y2="878" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <text x="488" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Focal: gate result, draft to agent</text>
+      <rect x="736" y="870" width="28" height="16" rx="4" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="772" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Note: detail or Postgres write</text>
+      <rect x="992" y="868" width="48" height="20" rx="2" fill="rgba(245,245,245,0.04)" stroke="rgba(245,245,245,0.22)" stroke-width="1"/>
+      <text x="1016" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OPT</text>
+      <text x="1048" y="882" fill="#bfc0c0" font-size="11" font-family="'Geist', sans-serif">Runs only if a switch is on</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
