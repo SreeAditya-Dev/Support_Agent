@@ -1,5 +1,6 @@
 {
-  "_note": "routing_macro_f1: offline fake (keyword) router, eval_report_20261211_210306.json. cost_per_ticket_usd: PLAN.md section 10 estimate, only checked with --live.",
+  "_note": "routing_macro_f1: offline fake (keyword) router, eval_report_20261211_210306.json. cost_per_ticket_usd: PLAN.md section 10 estimate, only checked with --live. dataset_tickets: the subset size this baseline was measured on; CI runs --limit 50 to match.",
   "routing_macro_f1": 0.5043,
-  "cost_per_ticket_usd": 0.00063
+  "cost_per_ticket_usd": 0.00063,
+  "dataset_tickets": 50
 }

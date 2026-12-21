@@ -1166,7 +1166,16 @@ async def main():
     # Routing macro-F1 gate (drop > 3 points from the stored baseline)
     baseline = json.loads(Path(__file__).with_name("baseline.json").read_text(encoding="utf-8"))
     baseline_f1 = baseline["routing_macro_f1"]
-    if report.routing['macro_f1'] < baseline_f1 - 0.03:
+    baseline_n = baseline.get("dataset_tickets")
+    if baseline_n is not None and report.total_tickets != baseline_n:
+        # Comparing a different subset to the baseline is meaningless (macro-F1
+        # moves with the mix of teams), so refuse rather than compare.
+        print(
+            f"❌ FAIL: Routing macro-F1 baseline was measured on {baseline_n} tickets "
+            f"but this run used {report.total_tickets}; pass --limit {baseline_n}"
+        )
+        gates_passed = False
+    elif report.routing['macro_f1'] < baseline_f1 - 0.03:
         print(
             f"❌ FAIL: Routing macro-F1 {report.routing['macro_f1']:.4f} "
             f"dropped > 3 points from baseline {baseline_f1:.4f}"
