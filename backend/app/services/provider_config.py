@@ -637,6 +637,17 @@ class ProviderConfigService:
         }
 
         new_base_url = validate_base_url(base_url) if change_base_url else None
+        if (
+            change_base_url
+            and new_base_url != credential.base_url
+            and credential.api_key_ciphertext
+            and api_key is None
+        ):
+            # Otherwise the stored key would be sent to the new host on the next call.
+            raise ValueError(
+                "Changing the endpoint requires entering the API key again "
+                "(or clearing it), so the saved key is never sent to a different host."
+            )
         updated = await self.cred_repo.update(
             credential,
             label=label,

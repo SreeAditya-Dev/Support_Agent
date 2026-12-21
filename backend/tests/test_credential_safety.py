@@ -125,3 +125,41 @@ def test_blank_base_url_is_none_not_an_error() -> None:
 def test_localhost_is_allowed_only_in_development(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(provider_config, "_is_dev", lambda: True)
     assert validate_base_url("http://localhost:11434/v1") == "http://localhost:11434/v1"
+
+
+async def test_changing_the_endpoint_without_a_new_key_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored key must never follow a changed base URL to a different host."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services import provider_config
+    from app.services.provider_config import ProviderConfigService
+
+    credential = SimpleNamespace(
+        label="Good",
+        base_url="https://api.good.example/v1",
+        api_key_ciphertext="ciphertext",
+        status="ok",
+    )
+    updates: list[dict[str, object]] = []
+
+    class Repo:
+        async def get_by_id(self, *_: object) -> object:
+            return credential
+
+        async def update(self, cred: object, **kwargs: object) -> object:
+            updates.append(kwargs)
+            return cred
+
+    monkeypatch.setattr(provider_config, "validate_base_url", lambda url: url)
+    service = object.__new__(ProviderConfigService)
+    service.cred_repo = Repo()  # type: ignore[attr-defined]
+    args = {"org_id": uuid4(), "actor_id": None, "credential_id": uuid4()}
+
+    with pytest.raises(ValueError, match="API key again"):
+        await service.update_credential(
+            **args, base_url="https://evil.example/v1", change_base_url=True
+        )
+    assert updates == []  # nothing was written
