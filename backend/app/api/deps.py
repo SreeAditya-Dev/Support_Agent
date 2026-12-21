@@ -15,15 +15,14 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import Text, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.db import get_sessionmaker, scope_to_org
+from app.core.db import APP_DB_ROLE, get_sessionmaker
 from app.core.security import TokenError, decode_access_token
-from app.domain.models import User
+from app.domain.models import Organization, User
 from app.repositories import access as access_repo
-from app.repositories import departments as departments_repo
-from app.repositories.users import get_user
 from app.services import policy
 
 
@@ -73,21 +72,54 @@ async def get_current_user(request: Request, db: DbSession) -> User:
 
     # Re-read the user so a deleted account or a changed role takes effect
     # immediately, and so `org_id` always comes from the database, never a token
-    # claim alone.
-    user = await get_user(db, org_id=claims.org_id, user_id=claims.user_id)
-    if user is None or not user.active:
+    # claim alone. Switching to the non-bypass app role, setting app.org_id, and
+    # loading the access-model snapshot are bundled into the same statement:
+    # Postgres evaluates the set_config calls only when the user row exists, so a
+    # missing user never scopes the transaction, and from here on RLS filters
+    # every tenant table to this org (the in-app org_id filters stay too). The
+    # snapshot is cached on the request session so `get_subject` does not repeat
+    # the four access-model reads.
+    snapshot_columns = access_repo.subject_snapshot_columns(
+        org_id=User.org_id,
+        user_id=User.id,
+        role=User.role,
+        correlate=User,
+    )
+    row = (
+        await db.execute(
+            select(
+                User,
+                Organization,
+                func.set_config("role", APP_DB_ROLE, True),
+                func.set_config("app.org_id", cast(User.org_id, Text), True),
+                *snapshot_columns,
+            )
+            .join(Organization, Organization.id == User.org_id)
+            .where(User.org_id == claims.org_id, User.id == claims.user_id)
+        )
+    ).first()
+    if row is None or not row[0].active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired session",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    # From here on the request runs as the non-bypass app role, so RLS filters
-    # every tenant table to this user's org (the in-app org_id filters stay too).
-    await scope_to_org(db, user.org_id)
+    user, org = row[0], row[1]
+    snapshot = access_repo.decode_subject_snapshot(row[4], row[5], row[6], row[7])
+    db.info[_SUBJECT_SNAPSHOT_KEY] = (user.id, snapshot)
+    db.info[_ORGANIZATION_KEY] = (user.org_id, org)
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def cached_organization(db: AsyncSession, user: User) -> Organization | None:
+    """The caller's org already loaded alongside the user row, when available."""
+    cached = db.info.get(_ORGANIZATION_KEY)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == user.org_id:
+        return cached[1]
+    return None
 
 
 def require_role(*roles: str) -> Callable[..., Awaitable[User]]:
@@ -105,6 +137,25 @@ def require_role(*roles: str) -> Callable[..., Awaitable[User]]:
     return dependency
 
 
+_SUBJECT_SNAPSHOT_KEY = "subject_snapshot"
+_ORGANIZATION_KEY = "organization"
+
+
+def _subject_from_snapshot(
+    user: User, snapshot: access_repo.SubjectSnapshot
+) -> policy.Subject:
+    return policy.subject_for_user(
+        user.role,
+        user_id=user.id,
+        org_id=user.org_id,
+        department_ids=snapshot.department_ids,
+        lead_department_ids=snapshot.lead_department_ids,
+        preset_capabilities=snapshot.preset_capabilities,
+        overrides=snapshot.overrides,
+        profile=snapshot.profile,
+    )
+
+
 async def build_subject(db: AsyncSession, user: User) -> policy.Subject:
     """Resolve one user row into a policy Subject from stored access-model rows.
 
@@ -114,48 +165,27 @@ async def build_subject(db: AsyncSession, user: User) -> policy.Subject:
     rows) keeps the documented behaviour. Used by `get_subject` for the caller
     and by the admin preview endpoint for the target user.
     """
-    preset = await access_repo.get_role_preset(
-        db, org_id=user.org_id, role=user.role
+    snapshot = await access_repo.load_subject_snapshot(
+        db, org_id=user.org_id, user_id=user.id, role=user.role
     )
-    overrides = await access_repo.list_overrides(
-        db, org_id=user.org_id, user_id=user.id
-    )
-    profile = await access_repo.get_agent_profile(
-        db, org_id=user.org_id, user_id=user.id
-    )
-    memberships = await departments_repo.memberships_for_user(
-        db, org_id=user.org_id, user_id=user.id
-    )
-    profile_scope: policy.ProfileScope | None = None
-    if profile is not None:
-        profile_scope = policy.ProfileScope(
-            all_departments=profile.all_departments,
-            knowledge_mode=(
-                "all" if profile.knowledge_mode == "all" else "departments"
-            ),
-            knowledge_department_ids=frozenset(profile.knowledge_department_ids or ()),
-        )
-    return policy.subject_for_user(
-        user.role,
-        user_id=user.id,
-        org_id=user.org_id,
-        department_ids=frozenset(m.department_id for m in memberships),
-        lead_department_ids=frozenset(
-            m.department_id for m in memberships if m.is_lead
-        ),
-        preset_capabilities=list(preset.capabilities) if preset is not None else None,
-        overrides={row.capability: row.effect for row in overrides},
-        profile=profile_scope,
-    )
+    return _subject_from_snapshot(user, snapshot)
 
 
 async def get_subject(user: CurrentUser, db: DbSession) -> policy.Subject:
     """Resolve the caller into a policy Subject (grants + ABAC scope).
 
-    FastAPI caches the `DbSession` dependency, so these reads share the request's
-    session and connection with `get_current_user`.
+    `get_current_user` already loaded the access-model snapshot in the same query
+    as the user row and cached it on this request's session; the fallback keeps
+    direct callers (tests) working.
     """
-    return await build_subject(db, user)
+    cached = db.info.get(_SUBJECT_SNAPSHOT_KEY)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == user.id:
+        snapshot = cached[1]
+    else:
+        snapshot = await access_repo.load_subject_snapshot(
+            db, org_id=user.org_id, user_id=user.id, role=user.role
+        )
+    return _subject_from_snapshot(user, snapshot)
 
 
 SubjectDep = Annotated[policy.Subject, Depends(get_subject)]

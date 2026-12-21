@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Response, status
 
-from app.api.deps import CurrentUser, DbSession, get_subject
+from app.api.deps import CurrentUser, DbSession, cached_organization, get_subject
 from app.core.config import get_settings
 from app.core.security import (
     burn_password_check,
@@ -157,7 +157,9 @@ async def logout(response: Response) -> None:
 
 @router.get("/me", response_model=MeResponse)
 async def me(user: CurrentUser, db: DbSession) -> MeResponse:
-    org = await users_repo.get_organization(db, org_id=user.org_id)
+    org = cached_organization(db, user)
+    if org is None:
+        org = await users_repo.get_organization(db, org_id=user.org_id)
     if org is None:  # token for a deleted org; treat as unauthenticated
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session is stale")
     return await _me_payload(db, user, org)

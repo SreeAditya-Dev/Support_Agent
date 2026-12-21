@@ -40,7 +40,12 @@ def requester_scope(
 
 
 async def visible_ticket(
-    db: AsyncSession, user: User, ticket_id: UUID, scope: TicketScope | None
+    db: AsyncSession,
+    user: User,
+    ticket_id: UUID,
+    scope: TicketScope | None,
+    *,
+    include_embedding: bool = False,
 ) -> Ticket:
     """Fetch a ticket the caller is allowed to see, or raise 404."""
     requester_id, department_scope = requester_scope(user, scope)
@@ -50,6 +55,7 @@ async def visible_ticket(
         ticket_id=ticket_id,
         requester_id=requester_id,
         scope=department_scope,
+        include_embedding=include_embedding,
     )
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")

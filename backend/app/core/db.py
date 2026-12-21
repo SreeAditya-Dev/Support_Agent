@@ -85,6 +85,7 @@ def migration_url() -> URL:
 
 
 def build_engine(url: URL) -> AsyncEngine:
+    settings = get_settings()
     connect_args: dict[str, object] = {"server_settings": {"application_name": "triagedesk"}}
     if is_pooled_endpoint(url):
         # Transaction-mode pooling cannot survive server-side prepared statements.
@@ -93,10 +94,10 @@ def build_engine(url: URL) -> AsyncEngine:
         connect_args["statement_cache_size"] = 0
     return create_async_engine(
         url,
-        pool_pre_ping=True,
+        pool_pre_ping=settings.db_pool_pre_ping,
         pool_size=5,
         max_overflow=5,
-        pool_recycle=1800,
+        pool_recycle=settings.db_pool_recycle_seconds,
         connect_args=connect_args,
     )
 
@@ -152,11 +153,22 @@ async def scope_to_org(session: AsyncSession, org_id: uuid.UUID) -> None:
     """Enforce RLS for the rest of this transaction: switch role, then set the org.
 
     The owner login role bypasses RLS on Neon, so the policies only bite after
-    ``SET LOCAL ROLE``. Both settings are transaction-local, which keeps them from
-    leaking through the transaction-mode pooler. Must run inside a transaction.
+    switching to ``triagedesk_app``. Both settings are transaction-local, which
+    keeps them from leaking through the transaction-mode pooler. Must run inside
+    a transaction.
+
+    Both GUCs are set by a single ``SELECT set_config(...)`` statement because a
+    remote round trip dominates request latency: two separate ``SET LOCAL``
+    statements cost twice as much as one. ``set_config(..., true)`` has the same
+    transaction-local semantics as ``SET LOCAL``.
     """
-    await session.execute(text(f"SET LOCAL ROLE {APP_DB_ROLE}"))
-    await set_org_id(session, org_id)
+    await session.execute(
+        text(
+            "SELECT set_config('role', :role, true), "
+            "set_config('app.org_id', :org_id, true)"
+        ),
+        {"role": APP_DB_ROLE, "org_id": str(org_id)},
+    )
 
 
 async def reset_scope(session: AsyncSession) -> None:

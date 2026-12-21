@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     database_url_direct: str = ""
     # Optional override for `RUN_DB_TESTS=1` integration tests; defaults to DATABASE_URL.
     test_database_url: str = ""
+    # A pool checkout against a remote Postgres costs a full round trip (~350 ms
+    # to Neon us-east-2 from India). `pool_pre_ping` adds another one to every
+    # request; leave it off and let `pool_recycle` refresh long-lived connections.
+    # Set DB_POOL_PRE_PING=true if the network drops sockets often.
+    db_pool_pre_ping: bool = False
+    # Seconds before a pooled connection is replaced on checkout. Must stay below
+    # Neon's idle suspend (~300 s) so connections are recycled while still healthy.
+    db_pool_recycle_seconds: int = 240
     redis_url: str = "redis://localhost:6379/0"
     s3_endpoint: str = "http://localhost:9000"
     s3_access_key: str = "minioadmin"

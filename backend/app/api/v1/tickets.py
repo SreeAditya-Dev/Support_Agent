@@ -42,8 +42,6 @@ from app.domain.schemas import (
 from app.providers.base import GenerationProvider, ProviderUnavailableError
 from app.providers.registry import get_generation_provider
 from app.repositories import escalations as escalations_repo
-from app.repositories import feedback as feedback_repo
-from app.repositories import routing as routing_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import teams as teams_repo
 from app.repositories import tickets as tickets_repo
@@ -82,36 +80,11 @@ def _ticket_read(ticket: TicketModel, team_name: str | None, confidence: float |
     )
 
 
-async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDetail:
-    team_name = await tickets_repo.team_name_for(
-        db, org_id=user.org_id, team_id=ticket.team_id
-    )
-    confidence = await tickets_repo.latest_confidence(
-        db, org_id=user.org_id, ticket_id=ticket.id
-    )
-    messages = await tickets_repo.list_messages(
-        db,
-        org_id=user.org_id,
-        ticket_id=ticket.id,
-        include_internal=can_read_internal_notes(user.role),
-    )
-    decision = await routing_repo.latest_for_ticket(
-        db, org_id=user.org_id, ticket_id=ticket.id
-    )
-    suggestion_rows = await suggestions_repo.list_for_ticket(
-        db, org_id=user.org_id, ticket_id=ticket.id
-    )
-
-    # Feedback rows are only surfaced to agents/owners (requesters never see them).
-    feedback_rows: list[FeedbackRead] = []
-    if user.role != REQUESTER:
-        raw_feedback = await feedback_repo.list_for_ticket(
-            db, org_id=user.org_id, ticket_id=ticket.id
-        )
-        feedback_rows = [FeedbackRead.model_validate(fb) for fb in raw_feedback]
-
+def _ticket_detail(
+    ticket: TicketModel, bundle: tickets_repo.TicketDetailBundle
+) -> TicketDetail:
     return TicketDetail(
-        **_ticket_read(ticket, team_name, confidence).model_dump(),
+        **_ticket_read(ticket, bundle.team_name, bundle.confidence).model_dump(),
         priority=TicketPriority(ticket.priority) if ticket.priority else None,
         requester_id=ticket.requester_id,
         assignee_id=ticket.assignee_id,
@@ -119,20 +92,28 @@ async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDe
         department_id=ticket.department_id,
         language=ticket.language,
         resolved_at=ticket.resolved_at,
-        messages=[MessageRead.model_validate(message) for message in messages],
+        messages=[MessageRead.model_validate(message) for message in bundle.messages],
         routing=(
-            RoutingInfo(
-                model=decision.model,
-                predicted_team=decision.predicted_team,
-                confidence=decision.confidence,
-                created_at=decision.created_at,
-            )
-            if decision is not None
+            RoutingInfo.model_validate(bundle.decision)
+            if bundle.decision is not None
             else None
         ),
-        suggestions=[SuggestionRead.model_validate(s) for s in suggestion_rows],
-        feedback=feedback_rows,
+        suggestions=[
+            SuggestionRead.model_validate(suggestion) for suggestion in bundle.suggestions
+        ],
+        feedback=[FeedbackRead.model_validate(item) for item in bundle.feedback],
     )
+
+
+async def _detail(db: AsyncSession, user: User, ticket: TicketModel) -> TicketDetail:
+    bundle = await tickets_repo.load_ticket_detail(
+        db,
+        org_id=user.org_id,
+        ticket_id=ticket.id,
+        include_internal=can_read_internal_notes(user.role),
+        include_feedback=user.role != REQUESTER,
+    )
+    return _ticket_detail(ticket, bundle)
 
 
 # --------------------------------------------------------------------------- #
@@ -204,8 +185,20 @@ async def list_tickets(
 async def get_ticket(
     ticket_id: UUID, user: CurrentUser, db: DbSession, scope: TicketScopeDep
 ) -> TicketDetail:
-    ticket = await visible_ticket(db, user, ticket_id, scope)
-    return await _detail(db, user, ticket)
+    requester_id, department_scope = requester_scope(user, scope)
+    loaded = await tickets_repo.get_ticket_with_detail(
+        db,
+        org_id=user.org_id,
+        ticket_id=ticket_id,
+        requester_id=requester_id,
+        scope=department_scope,
+        include_internal=can_read_internal_notes(user.role),
+        include_feedback=user.role != REQUESTER,
+    )
+    if loaded is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    ticket, bundle = loaded
+    return _ticket_detail(ticket, bundle)
 
 
 @router.patch("/tickets/{ticket_id}", response_model=TicketDetail)
@@ -375,7 +368,9 @@ async def get_related_tickets(
             detail="Only agents and owners can view related tickets",
         )
 
-    ticket = await visible_ticket(db, user, ticket_id, scope)
+    ticket = await visible_ticket(
+        db, user, ticket_id, scope, include_embedding=True
+    )
 
     if status_filter == "open":
         statuses: tuple[str, ...] = ("open", "new", "pending")

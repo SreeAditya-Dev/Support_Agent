@@ -10,11 +10,14 @@ the boundary is the UTC day, matching the SQL in the plan.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, literal, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models import (
@@ -23,6 +26,7 @@ from app.domain.models import (
     RolePreset,
     Suggestion,
     Ticket,
+    UserDepartment,
     UserPermissionOverride,
     utcnow,
 )
@@ -34,6 +38,168 @@ from app.services import policy
 UTC_DAY_START = text(
     "(date_trunc('day', now() AT TIME ZONE 'utc') AT TIME ZONE 'utc')"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class SubjectSnapshot:
+    """Stored access-model rows for one user, resolved in a single round trip."""
+
+    preset_capabilities: list[str] | None
+    overrides: dict[str, str]
+    profile: policy.ProfileScope | None
+    department_ids: frozenset[UUID]
+    lead_department_ids: frozenset[UUID]
+
+
+def _decode_json(value: Any) -> Any:
+    """Normalise JSON aggregates: asyncpg may return text or decoded values."""
+    if isinstance(value, (str, bytes, bytearray)):
+        return json.loads(value)
+    return value
+
+
+def _uuid_set(values: Iterable[Any]) -> frozenset[UUID]:
+    return frozenset(
+        item if isinstance(item, UUID) else UUID(str(item)) for item in values
+    )
+
+
+def subject_snapshot_columns(
+    *,
+    org_id: Any,
+    user_id: Any,
+    role: Any,
+    correlate: Any | None = None,
+) -> tuple[Any, Any, Any, Any]:
+    """Build the four access-model aggregates as scalar subqueries.
+
+    ``org_id``/``user_id``/``role`` may be literals or columns from an enclosing
+    ``User`` row; when they are columns, pass that entity as ``correlate``.
+    """
+
+    def _subquery(statement: Any) -> Any:
+        if correlate is not None:
+            statement = statement.correlate(correlate)
+        return statement.scalar_subquery()
+
+    preset_capabilities = _subquery(
+        select(RolePreset.capabilities)
+        .where(RolePreset.org_id == org_id, RolePreset.role == role)
+        .limit(1)
+    )
+    overrides_json = _subquery(
+        select(
+            func.jsonb_agg(
+                func.jsonb_build_object(
+                    "capability", UserPermissionOverride.capability,
+                    "effect", UserPermissionOverride.effect,
+                )
+            )
+        ).where(
+            UserPermissionOverride.org_id == org_id,
+            UserPermissionOverride.user_id == user_id,
+        )
+    )
+    profile_json = _subquery(
+        select(
+            func.jsonb_build_object(
+                "all_departments", AgentProfile.all_departments,
+                "knowledge_mode", AgentProfile.knowledge_mode,
+                "knowledge_department_ids", AgentProfile.knowledge_department_ids,
+            )
+        )
+        .where(AgentProfile.org_id == org_id, AgentProfile.user_id == user_id)
+        .limit(1)
+    )
+    memberships_json = _subquery(
+        select(
+            func.jsonb_agg(
+                func.jsonb_build_object(
+                    "department_id", UserDepartment.department_id,
+                    "is_lead", UserDepartment.is_lead,
+                )
+            )
+        ).where(
+            UserDepartment.org_id == org_id,
+            UserDepartment.user_id == user_id,
+        )
+    )
+    return preset_capabilities, overrides_json, profile_json, memberships_json
+
+
+def decode_subject_snapshot(
+    preset_value: Any,
+    overrides_value: Any,
+    profile_value: Any,
+    memberships_value: Any,
+) -> SubjectSnapshot:
+    """Decode the four JSON aggregates into the policy-facing snapshot."""
+    raw_preset = _decode_json(preset_value)
+    raw_overrides = _decode_json(overrides_value) or []
+    raw_profile = _decode_json(profile_value)
+    raw_memberships = _decode_json(memberships_value) or []
+
+    overrides = {
+        str(item["capability"]): str(item["effect"])
+        for item in raw_overrides
+        if isinstance(item, Mapping) and "capability" in item and "effect" in item
+    }
+    profile_scope: policy.ProfileScope | None = None
+    if isinstance(raw_profile, Mapping):
+        profile_scope = policy.ProfileScope(
+            all_departments=bool(raw_profile.get("all_departments", False)),
+            knowledge_mode=(
+                "all"
+                if raw_profile.get("knowledge_mode") == "all"
+                else "departments"
+            ),
+            knowledge_department_ids=_uuid_set(
+                raw_profile.get("knowledge_department_ids") or ()
+            ),
+        )
+    department_ids: set[UUID] = set()
+    lead_department_ids: set[UUID] = set()
+    for item in raw_memberships:
+        if not isinstance(item, Mapping):
+            continue
+        department_id = item.get("department_id")
+        if department_id is None:
+            continue
+        parsed = department_id if isinstance(department_id, UUID) else UUID(str(department_id))
+        department_ids.add(parsed)
+        if item.get("is_lead"):
+            lead_department_ids.add(parsed)
+
+    return SubjectSnapshot(
+        preset_capabilities=(
+            [str(capability) for capability in raw_preset]
+            if isinstance(raw_preset, list)
+            else None
+        ),
+        overrides=overrides,
+        profile=profile_scope,
+        department_ids=frozenset(department_ids),
+        lead_department_ids=frozenset(lead_department_ids),
+    )
+
+
+async def load_subject_snapshot(
+    session: AsyncSession, *, org_id: UUID, user_id: UUID, role: str
+) -> SubjectSnapshot:
+    """Load preset, overrides, profile, and memberships in one query.
+
+    Request latency is dominated by round trips to Postgres, so the four
+    independent access-model reads needed to build a policy Subject are folded
+    into one statement with JSON aggregates. Missing rows preserve the same
+    fallbacks as the individual repository reads (``None`` / empty).
+    """
+    columns = subject_snapshot_columns(
+        org_id=literal(org_id),
+        user_id=literal(user_id),
+        role=literal(role),
+    )
+    row = (await session.execute(select(*columns))).one()
+    return decode_subject_snapshot(*row)
 
 
 # --------------------------------------------------------------------------- #

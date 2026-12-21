@@ -280,7 +280,9 @@ class Ticket(Base):
         PgUUID(as_uuid=True), ForeignKey("tickets.id", ondelete="SET NULL"), nullable=True
     )
     resolution_type: Mapped[str | None] = mapped_column(Text, nullable=True)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(1536), nullable=True, deferred=True
+    )
     department_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True),
         ForeignKey("departments.id", ondelete="SET NULL"),
