@@ -25,20 +25,43 @@
   tickets (`GET /tickets/{id}/related`: embed → cosine → threshold → one Decision call,
   never auto-merges); escalation with an internal handoff summary (`POST /tickets/{id}/escalate`);
   feedback rows on accept/edit/reject; and the cost ledger (`GET /analytics/costs`).
-  All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0009`). RLS is enforced per request
+  All in Postgres via SQLAlchemy 2.0 + Alembic (`0001`–`0013`). RLS is enforced per request
   (`scope_to_org` switches to the non-bypass role `triagedesk_app`; ADR 0009). `GET /analytics/summary`
   adds the outcome metrics. The Arq worker and Docker Compose are **not implemented**.
-- RBAC/ABAC admin console Phases 0–2 landed (`docs/plans/rbac-abac-admin-console.md`):
-  capability policy + `/me` capabilities/scope, departments + `audit_log` (0008), and the
+- **Auto-triage** (owner switch, `organizations.settings["auto_triage"]`, default off; `PUT
+  /admin/auto-triage`, shown on `/admin`): `POST /tickets` schedules `app/services/auto_triage.py`
+  as a FastAPI background task (no worker exists). ON → Decision routing assigns the team and its
+  department → a RAG draft for the agent (system run: `requested_by=None`, org-wide non-restricted
+  knowledge) → escalation when the knowledge base cannot support an answer. OFF → nothing runs;
+  agents claim tickets (`PATCH assignee_id`, `GET /tickets?unassigned=true`). Stage 1 (routing) and
+  stage 2 (answer) commit separately because `_safe_suggest` rolls back; a failure only leaves the
+  ticket unrouted and never fails ticket creation. `POST /tickets/{id}/route` shares
+  `auto_triage.route_and_assign`.
+- RBAC/ABAC admin console **complete, Phases 0–5** (`docs/plans/rbac-abac-admin-console.md`):
+  capability policy + `/me` capabilities/scope, departments + `audit_log` (0008), the
   access model (0009: `role_presets`, `user_permission_overrides`, `agent_profiles`,
-  `users.active`, `suggestions.requested_by`). `app/api/v1/admin/` is a package — `users.py`
-  (people/profile/preview, last-owner guard), `access.py` (role presets/reset),
-  `routing.py` (teams), `audit.py`. Effective capabilities come from the org's stored preset
-  + per-user overrides (deny wins; `admin:org` owner-only; requesters fixed; missing rows
-  fall back to code defaults). Suggestion routes are capability-gated and enforce
+  `users.active`, `suggestions.requested_by`), and provider/model configuration
+  (0010–0012: `provider_credentials`, `model_bindings`, RLS on both).
+  `app/api/v1/admin/` is a package — `users.py` (people/profile/preview, last-owner guard),
+  `access.py` (role presets/reset), `routing.py` (teams), `models.py` (providers, bindings,
+  discovery, budget), `overview.py`, `audit.py`; departments live in
+  `app/api/v1/departments.py:admin_router`. Effective capabilities come from the org's stored
+  preset + per-user overrides (deny wins; `admin:org` owner-only; requesters fixed; missing
+  rows fall back to code defaults). Suggestion routes are capability-gated and enforce
   `agent_profiles.max_daily_suggestions` via a Postgres UTC-day count
-  (`suggestions.requested_by`, 429 at the limit). `/admin/people` and `/admin/access` are
-  live; other admin tabs are placeholders (Phases 3–5 not started).
+  (`suggestions.requested_by`, 429 at the limit). All seven admin tabs are live
+  (`/admin`, `/admin/people`, `/admin/departments`, `/admin/routing`, `/admin/models`,
+  `/admin/access`, `/admin/audit`). Decisions are recorded in ADRs 0010–0013; key rotation
+  in `docs/runbooks/key-rotation.md`.
+- Models and keys are resolved per org and purpose through `app/providers/resolver.py` from the
+  **database only** (`model_bindings` + `provider_credentials`); `.env` keys/models are never
+  used for an org. Cached on `(org_id, purpose, model_config_version)` with a 60 s TTL. Any
+  credential/binding write bumps `organizations.settings.model_config_version`. Fallback is one
+  level and never chained. If the binding's credential is deleted, disabled or unreadable, or
+  the purpose has no binding while its `*_PROVIDER` switch is `live`, `resolve` raises
+  `ModelBindingError` (HTTP 503 with a plain message). The `fake` switch (tests/demos) still
+  yields the offline fake. Only callers with no DB session (scripts, `routing_bench`) read `.env`. `GET /admin/model-bindings/problems` feeds a toast
+  shown to `admin:models` holders once per login (`binding-problems-notice.tsx`).
 - Git repo on `main`, remote `origin` → `github.com/SreeAditya-Dev/Support_Agent`.
   `.github/workflows/ci.yml` runs backend `ruff check app` + `pytest -q` (no Postgres, so
   DB-gated tests skip there); full verification also uses the local scripts below.
@@ -52,7 +75,7 @@ Backend — use the existing venv (`.venv` is already installed; if missing, run
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q                  # 493 collected: 405 passed, 88 DB-gated skipped
+.\.venv\Scripts\python.exe -m pytest -q                  # 582 collected: 481 passed, 101 DB-gated skipped
 .\.venv\Scripts\python.exe -m pytest tests/test_routing.py::test_fake_router_routes_billing -q
 .\.venv\Scripts\python.exe -m ruff check app
 .\.venv\Scripts\python.exe -m alembic upgrade head
@@ -96,7 +119,10 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 
 - Root `.env` is the real config; `.env.example` is the template. Settings read root `.env`, then `backend/.env`.
 - All provider switches default to `fake`, so the app and tests run with zero keys or infra. Flip one at a time; **restart uvicorn after editing `.env`** — settings and provider factories are `lru_cache`d per process.
-- Live keys: `GEMINI_API_KEY` (Decision 1), `NVIDIA_API_KEY` (embeddings), `ANTHROPIC_API_KEY` (Haiku generation). `GEMINI_EMBED_MODEL` is unused; embeddings use `NVIDIA_EMBED_MODEL`.
+- Live keys: `GEMINI_API_KEY` (Decision 1), `ANTHROPIC_API_KEY` (Haiku generation), and for embeddings either `NVIDIA_API_KEY` or `MISTRAL_API_KEY`, chosen by `EMBEDDING_VENDOR=nvidia|mistral` (applies when `EMBEDDING_PROVIDER=live`). `GEMINI_EMBED_MODEL` is unused; the model comes from `NVIDIA_EMBED_MODEL` / `MISTRAL_EMBED_MODEL`.
+- **Switching the embedding model changes the vector space.** `mistral-embed` returns 1024 dims; `MistralEmbeddingProvider` zero-pads to `EMBEDDING_DIMENSIONS` (1536), which leaves cosine similarity exactly unchanged and needs no migration. After any switch, re-embed: `POST /kb/documents/reindex-all` (owner) for knowledge, and `python scripts\reembed_tickets.py --org-slug <slug>` for tickets. Duplicate detection only compares tickets embedded by the *current* model (`tickets.embedding_model`), so un-reindexed tickets silently drop out of "related" until re-embedded. Retrieval does **not** filter by model: stale chunks rank badly, so reindex. `/admin/model-bindings/embedding/impact` only sees database bindings, not an env switch.
+- `CREDENTIALS_ENCRYPTION_KEY` encrypts tenant-supplied provider keys (`provider_credentials`). Comma-separated for rotation: the first key encrypts, every key decrypts. Outside development the app **refuses to start** without it; in development it generates an ephemeral key and tags rows `key_version = 0`, which cannot be decrypted after a restart. Never derive it from `SECRET_KEY`. Rotation procedure: `docs/runbooks/key-rotation.md`.
+- A key stored through `/admin/providers` beats the env switches for that org (resolver order DB → env → fake), so a live binding overrides `*_PROVIDER=fake` at runtime. Tests stay hermetic because `tests/conftest.py` pins the env switches and the DB layer is not reached.
 - Nemotron requires `input_type="passage"` when indexing and `"query"` when searching. The wrong mode fails quietly with worse recall.
 - CORS is locked to `WEB_ORIGIN` (default `http://localhost:3000`); change it if the UI runs elsewhere.
 - `NEXT_PUBLIC_API_URL` defaults to `http://localhost:8000` and Next inlines it at **build** time. Rebuild after changing it; it is not in server HTML (grep `frontend/.next/static/chunks/app/page-*.js`).
@@ -134,7 +160,7 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - `scripts/smoke_stack.py` force-kills whatever listens on :3000/:8000 before and after the run. Do not run it if other servers on those ports matter. It expects `backend/.venv`.
 - It runs `npm run start`, so `npm run build` must be current after any frontend change.
 - Baseline checks (verified 2026-12-08): `ruff check app` passes; `ruff check .` fails only with 4 pre-existing E501s in `scripts/init_db.py`; `mypy app` has 6 pre-existing `dict` type-arg errors. Treat these as baseline, not regressions — do not "fix" them as part of unrelated work.
-- `pytest -q` = 493 collected: 405 run without network/DB and 88 DB tests skip unless
+- `pytest -q` = 582 collected: 481 run without network/DB and 101 DB tests skip unless
   `RUN_DB_TESTS=1` (access-model composition/validation, URL/slug normalisation, capability presets + ABAC predicates in
   `app/services/policy.py`, RBAC rules, Argon2/JWT helpers, KB chunking/HTML/MIME/SSRF/RRF,
   routing bands/margin/fallback, citation validation/groundedness gate, dedupe
@@ -149,9 +175,18 @@ Run `backend\scripts\smoke.py` from `backend` (`.\.venv\Scripts\python.exe scrip
 - Auth: every ticket/team/route/kb/suggestion endpoint requires a session (`td_session` cookie or `Authorization: Bearer`); `/health*`, `/providers`, `/auth/*` are public. Cross-tenant ids return 404, never 403. `/me` (and the `login`/`register` responses) carry the resolved `capabilities` + `scope` from `app/services/policy.py`; the JWT itself holds identity only, so grants always come from the database-backed user and a role change applies on the next request.
 - The `model_calls` ledger covers `routing` (ticket routing; not `route_preview`, which is stateless), `embedding` (ticket + KB retrieval), `dedupe` (the duplicate Decision call), `generation`, and `groundedness`. Anything new that calls a model must record too, or `/analytics/costs` will undercount. It still does not capture the whole bill: rows are only written on the paths above.
 - Breakdown rows from `/analytics/costs` use the field `label` (not `key`); the frontend types depend on this. `test_week5_db.py` pins the keys.
+- **Gemini Decision wire format** (verified live, `app/providers/gemini_decision.py`): `gemini-decision-*` is `POST {base}/decisions` with `model`, a plain-string `input` and `questions` in the body (not `models/<id>:decide`, which 404s). Yes/no meanings go inside `criteria` (`true_description`/`false_description`); a top-level `true_description` is a 400. Yes/no answers come back as `noul`, usage as `usage.total_input_tokens`. Thresholds were tuned on Decision 1; the docs say to recalibrate for Decision 2.
 - SSE stages are emitted from inside `suggest(..., on_stage=...)` at real pipeline boundaries, so the frame order is `retrieving` → `generating` → `validating` → `suggestion`. Do not "simplify" this back to yielding stages around a single await: that version reported `validating` only after the gate had already run.
 - Accept/edit/reject each write a `feedback` row (`action`, `reason_code`, `comment`). `RejectReasonCode` is a superset: the original five plus `wrong_team`, `missing_context`, `policy_risk`. Do not remove or rename values, because the frontend sends them. The weekly feedback report (PLAN §6.7) is not built yet; the rows are captured but nothing aggregates them.
 - The `fake` generation provider returns canned text, so the groundedness gate is effectively inert in tests. "Unsupported answers refuse" can only be proven with `GENERATION_PROVIDER=live` and `DECISION_PROVIDER=live`.
+- **Gemini decisions have two wire formats** (`app/providers/gemini_decision.py`). `gemini-decision-*` uses the native `:decide` endpoint (calibrated) but answers 404 on standard keys; every other Gemini model uses `generateContent` in JSON mode (`calibrated=False`, so routing caps it at `review`). `_is_calibrated` therefore depends on the *model id*, not just `kind == "google"`. `gemini-3.5-flash-lite` is verified live (~2-3 s); `gemini-3.5-flash` timed out at 30 s; the 2.5 models are closed to new users. Prices for the 3.5 models are unverified, so they show as `Unpriced` until a binding sets one.
+- **Never let a provider key reach a screen.** Google takes its key in the `x-goog-api-key` header (a `?key=` URL leaks it through `httpx` exception text, which is how an API key once appeared in the contract-test dialog). Adapters raise `ProviderUnavailableError` with a status and the provider's own message only, and anything user-visible goes through `app.core.crypto.scrub_secrets`.
+- A `ProviderUnavailableError` that escapes a route becomes a JSON 503 via the handler in `app/main.py`; without it the bare 500 skips the CORS middleware and the browser reports a CORS error.
+- `validate_base_url` (`app/services/provider_config.py`) is the SSRF guard for custom model endpoints: https-only, DNS resolved once, the resolved IP rejected when private/loopback/link-local/reserved. `http://localhost` is allowed **only** when `APP_ENV=development`. Tests that exercise it must monkeypatch `provider_config._is_dev`, because the root `.env` sets `APP_ENV=development`.
+- `tests/test_route_audit.py` now also fails when a new `/admin/*` route lacks a `require_capability` dependency, or when an admin mutation reaches no `audit_repo.record` call. The capability check reads the `required_capabilities` attribute that `app/api/deps.py:require_capability` stamps on its dependency — keep it if you refactor that factory.
 - README's “Week 0 / ~$95/mo” lines are stale; `PLAN.md` §10 has the current ~$31/mo model. Prefer code and scripts over README prose.
 
-Design context: `PLAN.md` §3–§5 (architecture/routing) and §10 (cost); RBAC/ABAC admin console plan: `docs/plans/rbac-abac-admin-console.md`; provider details: `backend/README.md`.
+Design context: `PLAN.md` §3–§5 (architecture/routing), §7 (data model), §8 (API) and §10 (cost);
+RBAC/ABAC admin console plan: `docs/plans/rbac-abac-admin-console.md`; the decisions behind it:
+ADR 0010 (capabilities + scope), 0011 (departments), 0012 (model bindings), 0013 (key storage);
+operations: `docs/runbooks/key-rotation.md`; provider details: `backend/README.md`.

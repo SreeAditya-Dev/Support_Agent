@@ -1,6 +1,7 @@
 # Plan — RBAC + ABAC, agent configuration, departments, and model/provider admin
 
-Status: **Phases 0–3 implemented** — rev 2 (2026-12-15), incorporates the architecture review:
+Status: **Complete — Phases 0–5 implemented** (2026-12-20) — rev 2 (2026-12-15), incorporates the
+architecture review:
 SQL-level ABAC filters, embedding-space versioning, decision calibration contract, dedicated
 credential key, per-binding pricing, discovery fallbacks.
 
@@ -1183,6 +1184,17 @@ skipped), `ruff check app` clean, `tests/test_access_db.py` (6 passed via
 - **Exit:** every admin screen is usable at 1440/1024/768/390 with keyboard only; no layout shift
   on hover; status never color-only.
 
+**Delivered 2026-12-20.** All seven tabs are live and none is a placeholder: `/admin` (overview),
+`/admin/people`, `/admin/departments`, `/admin/routing`, `/admin/models`, `/admin/access`,
+`/admin/audit`, each a thin page over the components listed in §10.4 (`admin-overview`,
+`people-directory` + `profile-sheet`, `department-tree` + `department-dialog`, `routing-teams`,
+`admin-models` + `provider-wizard` + `binding-card`/`binding-badges` + `model-picker` +
+`model-impact-panel`, `permission-matrix`, `audit-table`), with `app-shell` filtering the sidebar
+by capability. Landed across `d0a9c39`, `4540bb2`. Verified 2026-12-20: `npm run typecheck` and
+`npm run build` clean. **Not verified:** `smoke_stack.py` (it force-kills whatever listens on
+:3000/:8000) and the manual responsive/keyboard pass at 1440/1024/768/390 — both need a human at
+a browser.
+
 ### Phase 5 — Hardening and docs (2 days)
 
 - Extend `test_route_audit.py`: every `/admin/*` route requires auth and the right capability;
@@ -1191,6 +1203,47 @@ skipped), `ruff check app` clean, `tests/test_access_db.py` (6 passed via
 - ADRs 0010–0013 (capability model, departments, provider config, key storage).
 - Update `PLAN.md` §7/§8/§10 and `AGENTS.md` (commands, new env var, migration range 0001–0010).
 - **Exit:** docs match code; `ruff check app`, `pytest -q`, typecheck, build all green.
+
+**Delivered 2026-12-20.**
+
+- `tests/test_route_audit.py` extended: every `/admin/*` route (including
+  `departments.admin_router`) carries a `require_capability` dependency and resolves a user, and
+  every admin mutation reaches an `audit_repo.record` call directly or through the service it
+  delegates to. The capability check reads a `required_capabilities` attribute now stamped on the
+  dependency by `app/api/deps.py:require_capability`; the audit check is an AST walk over
+  `app/services`, `app/repositories` and `app/api/v1`. Both assert a minimum route count so the
+  walk cannot pass vacuously, and `test_binding` is the single declared audit exemption (it calls
+  the provider and stores nothing).
+- `tests/test_credential_safety.py` added, closing the §12 *leak tests* and SSRF rows that the
+  unit suite did not reach: `ProviderCredentialRead` declares no key field, a serialized credential
+  response carries neither plaintext nor ciphertext, audit diffs and log extras redact nested key
+  material, and `validate_base_url` rejects plaintext schemes, RFC1918, loopback, cloud metadata
+  (169.254.169.254) and IPv6 loopback. Offline — every host is a literal IP or fails before DNS.
+- **Bug found and fixed by that test:** `validate_base_url` rejected `http://localhost` in
+  development whenever the name resolved to `::1`, because `::1` is `is_reserved` as well as
+  `is_loopback` and the reserved check ran after the dev exemption. A local model server is the
+  whole point of that exemption. The dev-loopback case now short-circuits both checks.
+- `docs/runbooks/key-rotation.md`: the two-deploy rotation of `CREDENTIALS_ENCRYPTION_KEY`, the
+  verification query, the failure modes, the compromise path (rotating the Fernet key does **not**
+  rotate the provider keys), and the audit-retention position (no job; delete by `org_id` +
+  `created_at` if a tenant requires it; export/retention remain §15 follow-ups).
+- ADRs `0010-capability-authorization`, `0011-departments-as-scope-tree`,
+  `0012-database-model-bindings`, `0013-credential-key-storage`, summarized in `PLAN.md`
+  Appendix A alongside a missing 0009 row.
+- `PLAN.md`: §7 gains the seven administration tables, the columns added to existing tables and
+  the 0001–0012 migration range; §8 gains the whole `/admin` surface and the capability payload on
+  `/me`; §10 states that a BYO binding is costed from its price override and that an `Unpriced`
+  binding reads $0.00; §12 gains the credential-encryption, SSRF and admin-grant rows.
+- `AGENTS.md`: Phases 0–5 state, the resolver order and cache, `CREDENTIALS_ENCRYPTION_KEY`, the
+  DB-beats-env note, the `validate_base_url` dev-mode testing trap, the new route-audit guards,
+  migration range, test counts, and ADR/runbook pointers. `.env.example` documents the new key.
+- Housekeeping: `CredentialRepository.create` had a dead `getattr` branch duplicating
+  `_clear_key`; replaced with the call.
+
+**Exit verified 2026-12-20:** `pytest -q` 457 passed / 101 DB-gated skipped, `ruff check app`
+clean, `npm run typecheck` clean, `npm run build` clean. DB-gated suites still require
+`RUN_DB_TESTS=1` and a reachable Neon branch; `smoke_stack.py` was not run (it force-kills
+:3000/:8000).
 
 Total: ~19–23 working days, of which Phase 0 (~2 days) is already delivered. Phases 0–1 are the
 load-bearing ones; 3 can run in parallel with 4 once the API contracts are frozen.

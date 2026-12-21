@@ -431,11 +431,27 @@ Multi-tenant from day 1. Every table has `org_id`; Postgres RLS is enforced with
 | `escalations` | id, ticket_id, reason, confidence, assigned_to, sla_due_at, created_at |
 | `feedback` | id, ticket_id, suggestion_id, actor_id, action, reason_code, comment, created_at |
 | `model_calls` | id, org_id, ticket_id, purpose, provider, model, input_tokens, output_tokens, cached_tokens, cost_usd, latency_ms, created_at |
-| `audit_log` | id, org_id, actor_id, action, entity, entity_id, metadata jsonb, created_at |
+| `audit_log` | id, org_id, actor_id, action, entity, entity_id, before jsonb, after jsonb, metadata jsonb, created_at |
 | `eval_runs` | id, org_id, dataset_version, model_config, metrics jsonb, report_path, created_at |
 | `api_keys` | id, org_id, name, key_hash, scopes, last_used_at, revoked_at |
 
+Administration tables (RBAC/ABAC + provider configuration; see `docs/plans/rbac-abac-admin-console.md` and ADRs 0010–0013):
+
+| Table | Key columns |
+|---|---|
+| `departments` | id, org_id, parent_id, name, slug, description, active — the scope tree, max depth 3, `NULL` on a row means org-wide |
+| `user_departments` | org_id, user_id, department_id, is_lead — direct membership, never inherited |
+| `role_presets` | org_id, role, capabilities, updated_at, updated_by — the org's editable grants per role (owner is immutable) |
+| `user_permission_overrides` | id, org_id, user_id, capability, effect, created_at, created_by — per-person exceptions, deny wins |
+| `agent_profiles` | user_id, org_id, all_departments, knowledge_mode, knowledge_department_ids, suggestion_accept_threshold, max_daily_suggestions, notes |
+| `provider_credentials` | id, org_id, kind, label, base_url, api_key_ciphertext, api_key_last4, api_key_fingerprint, key_version, extra, status, last_checked_at, last_error |
+| `model_bindings` | id, org_id, purpose, credential_id, model_id, params, fallback_credential_id, fallback_model_id, input_price_per_mtok, output_price_per_mtok, active |
+
+Columns added to existing tables: `users.active`; `teams.department_id`; `tickets.department_id`, `tickets.embedding_model`, `tickets.embedding_updated_at`; `kb_documents.department_id`, `kb_documents.classification`, `kb_documents.embedding_model`, `kb_documents.embedding_dimensions`; `suggestions.requested_by`; `organizations.settings.model_config_version` (resolver cache key).
+
 Indexes: `tickets(org_id, status, created_at)`, `tickets(org_id, team_id)`, `kb_chunks` HNSW + GIN, `model_calls(org_id, created_at)`, `suggestions(ticket_id)`.
+
+Migrations 0001–0013 (0013 adds the `mistral` provider kind to the `provider_credentials.kind` CHECK). RLS is enforced on every org-scoped table including the administration ones (ADR 0009); `scripts/init_db.py` mirrors the migration chain and `tests/test_schema_parity.py` fails when the two drift.
 
 ER diagram (simplified):
 
@@ -484,13 +500,34 @@ Base: `/api/v1`. OpenAPI generated; TypeScript client generated from it.
 | GET | `/analytics/summary` | Deflection, containment, CSAT, reopen |
 | GET | `/analytics/costs` | Cost per ticket, per model, per org |
 | GET | `/analytics/routing` | Accuracy, low-confidence, misroutes |
-| GET/POST/PATCH | `/admin/teams` | Manage taxonomy |
-| GET | `/admin/models` | Model config + budgets |
-| GET/POST | `/admin/evals` | Run/list eval jobs |
+| GET/POST | `/admin/evals` | Run/list eval jobs (not built) |
 | GET | `/health` `/metrics` | Liveness + Prometheus |
 | POST | `/webhooks/email` | P1 inbound email |
 
-Conventions: idempotency key on ticket creation; cursor pagination; RFC 7807 problem+json errors; `org_id` never accepted from the client body — derived from the session.
+Admin console (`/api/v1/admin`, every route gated by one `admin:*` capability; every mutation writes one `audit_log` row):
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET/POST/PATCH | `/admin/departments`, `/admin/departments/{id}` | Department tree (409 on delete with references) |
+| GET/PUT | `/admin/departments/{id}/members` | Membership + lead flag |
+| GET/POST/PATCH | `/admin/users`, `/admin/users/{id}` | People directory, role, activation |
+| GET/PUT | `/admin/users/{id}/profile` | Agent profile: scope, knowledge mode, thresholds, daily cap |
+| GET | `/admin/users/{id}/preview` | "Can see N tickets and M documents" |
+| GET/PATCH | `/admin/roles`, `/admin/roles/{role}` | Role presets (owner immutable) |
+| POST | `/admin/roles/reset` | Restore code defaults |
+| GET/POST/PATCH/DELETE | `/admin/providers`, `/admin/providers/{id}` | Provider credentials (keys write-only) |
+| POST | `/admin/providers/{id}/verify` | Test connection + discovery |
+| POST | `/admin/providers/rotate-keys` | Re-encrypt under the primary key (ADR 0013) |
+| GET | `/admin/providers/{id}/models`, `/admin/model-catalog` | Live discovery, curated fallback |
+| GET/PUT/DELETE | `/admin/model-bindings`, `/admin/model-bindings/{purpose}` | Bind decision/generation/embedding/groundedness |
+| POST | `/admin/model-bindings/{purpose}/test` | Purpose contract test |
+| GET | `/admin/model-bindings/embedding/impact` | Rows still on the previous embedding model |
+| GET/POST/PATCH | `/admin/teams`, `/admin/teams/{id}` | Routing taxonomy (moved here) |
+| GET | `/admin/budget` | Month-to-date spend vs `model_budget_usd` |
+| GET | `/admin/overview`, `/admin/usage` | Console landing data |
+| GET | `/admin/audit` | Audit log, cursor paginated, secrets redacted |
+
+Conventions: idempotency key on ticket creation; cursor pagination; RFC 7807 problem+json errors; `org_id` never accepted from the client body — derived from the session. `/me`, `login` and `register` return the session's resolved `capabilities` + `scope`; the JWT carries identity only, so a permission change applies on the next request.
 
 ---
 
@@ -581,6 +618,8 @@ Assumptions: 50,000 tickets/month; avg ticket 350 tokens; routing input 600 toke
 
 ≈ **$0.00063 per ticket** at this volume (modeled). Embeddings are $0 only on the free NIM developer tier; a paid NIM endpoint or a small GPU box adds a fixed monthly cost, still far below per-token generation.
 
+The table above prices the **default** ladder. An org that binds its own models (ADR 0012) is costed from its binding's `input_price_per_mtok` / `output_price_per_mtok` override, falling back to the code table in `app/services/pricing.py`. A binding with neither is badged `Unpriced` in the admin console and contributes $0.00 to `/analytics/costs` — which is why the budget guard cannot be trusted until every binding carries a price.
+
 Infra is separate: Neon Free is $0 for the demo; a production Launch plan is ~$15–22/month for a small database (compute $0.106/CU-hour, storage $0.35/GB-month). Self-host Postgres costs $0 in infra but adds ops time.
 
 Naive baseline — send every ticket to `gemini-4-carbon` with a 6k-token prompt and 500-token answer:
@@ -607,7 +646,7 @@ Cost levers:
 - Off-peak embedding backfills on the NIM developer tier; self-host the embedder when volume justifies it.
 - Anthropic prompt caching for static prompts/policies (cache reads $0.01/MTok).
 - Semantic cache only for public FAQ; don’t risk wrong answers.
-- Per-org budget + hard cap; alert at 80%.
+- Per-org budget + hard cap; alert at 80%. Enforcement defaults to `warn`; `block` is opt-in, and `GET /admin/budget` reports month-to-date spend against `organizations.model_budget_usd`.
 - Model ladder with confidence gates; never call a frontier model by default.
 - Neon scale-to-zero for non-prod projects; paid compute only when latency/storage demand it.
 
@@ -678,6 +717,9 @@ Store reports in `evals/reports/` and publish the latest in `docs/benchmarks.md`
 | Malicious attachments | MIME allowlist, size limits, antivirus scan (ClamAV optional), never execute |
 | Cost abuse | Per-org budgets, rate limits, max tokens, model allowlist, alerting |
 | Secrets | `.env` only; `.env.example`; no keys in repo; GitHub secret scanning |
+| Tenant-supplied provider keys | Encrypted at rest with a dedicated `CREDENTIALS_ENCRYPTION_KEY` (`MultiFernet`), write-only in the API, `***` in logs and audit diffs, writes fail closed without a key (ADR 0013, `docs/runbooks/key-rotation.md`) |
+| SSRF via a custom model endpoint | https-only, DNS resolved once and the resolved IP rejected if private/loopback/link-local/reserved; `http://localhost` only in development (`app/services/provider_config.py:validate_base_url`) |
+| Over-broad admin grants | Capability gate on every `/admin/*` route, department scope pushed into SQL, one `audit_log` row per mutation, owner preset immutable + last-owner guard (ADR 0010/0011) |
 | Model/DB data usage | **Paid tiers for real data** (Gemini, Anthropic, NVIDIA, Neon); free tiers only for synthetic demo data. Neon is region-pinned, SOC 2 / ISO 27001; HIPAA requires Scale. Review each vendor's DPA and retention terms before production. |
 | GDPR requests | Export/delete by org/user; documented retention; audit log |
 | Dependency risk | Lockfiles, Dependabot, `pip-audit`/`npm audit`, SBOM |
@@ -801,6 +843,11 @@ Defaults are set; change only if you have a strong reason.
 | 0006 | Next.js + FastAPI | Single full-stack framework | Python ML/eval ecosystem; typed API boundary |
 | 0007 | Apache-2.0 | MIT, AGPL | Patent grant; company-friendly; permissive |
 | 0008 | Neon as the default managed Postgres; self-host Compose profile retained | RDS/Supabase; Postgres container only | Open-source self-host must stay possible; Neon gives a pooler, branching, PITR, and a $0 dev tier |
+| 0009 | Enforce RLS by switching to the non-bypass role `triagedesk_app` per transaction | Dedicated login role; drop `BYPASSRLS` from the owner | Neon's owner is a managed superuser; `SET LOCAL ROLE` needs no new secret and survives the transaction-mode pooler |
+| 0010 | Capabilities + attribute scope decided in one pure policy module | More roles; capabilities alone | Role strings answer "who", not "which rows"; SQL-level scope is where leaks are prevented |
+| 0011 | Departments are a separate scope tree; teams stay the routing taxonomy | Reuse `teams`; a flat department list | Visibility edits must not move the Decision call's prompt and routing accuracy |
+| 0012 | Per-org model bindings in the DB, resolved DB → env → fake | Env only; DB replacing env | Tenants bring their own key/endpoint/model without a deploy, and the zero-key default stays hermetic |
+| 0013 | Provider keys encrypted with a dedicated `MultiFernet` key list | Plaintext column; derive from `SECRET_KEY`; KMS now | Rotating the JWT secret must not brick provider keys; the list makes rotation zero-downtime; KMS is a follow-up |
 
 ## Appendix B — Demo seed data
 

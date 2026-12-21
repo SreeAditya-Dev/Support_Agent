@@ -40,3 +40,7 @@ backend/evals/reports/
 *.db
 .DS_Store
 Thumbs.db
+
+# Local dev server logs
+backend/uvicorn-*.log
+frontend/next-*.log
