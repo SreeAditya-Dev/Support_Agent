@@ -31,8 +31,9 @@
 - **Auto-triage** (owner switch, `organizations.settings["auto_triage"]`, default off; `PUT
   /admin/auto-triage`, shown on `/admin`): `POST /tickets` schedules `app/services/auto_triage.py`
   as a FastAPI background task (no worker exists). ON → Decision routing assigns the team and its
-  department → a RAG draft for the agent (system run: `requested_by=None`, org-wide non-restricted
-  knowledge) → escalation when the knowledge base cannot support an answer. OFF → nothing runs;
+  department → a RAG draft for the agent (system run: `requested_by=None`; knowledge limited to org-wide
+  plus the ticket's own department, never restricted documents, because the stored draft is shown
+  to every agent who can open the ticket — see `auto_triage.draft_scope`) → escalation when the knowledge base cannot support an answer. OFF → nothing runs;
   agents claim tickets (`PATCH assignee_id`, `GET /tickets?unassigned=true`). Stage 1 (routing) and
   stage 2 (answer) commit separately because `_safe_suggest` rolls back; a failure only leaves the
   ticket unrouted and never fails ticket creation. `POST /tickets/{id}/route` shares

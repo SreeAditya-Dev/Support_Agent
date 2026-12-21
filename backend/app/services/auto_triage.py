@@ -159,6 +159,22 @@ async def triage_route(db: AsyncSession, *, org_id: UUID, ticket: Ticket) -> Rou
     return RouteStage(ROUTED, result.decision)
 
 
+def draft_scope(ticket: Ticket) -> RetrievalScope:
+    """Knowledge a system draft may cite: org-wide documents plus the ticket's own department.
+
+    The draft is stored and shown to every agent who can open the ticket, so it must not
+    carry citations from departments the ticket does not belong to (an agent limited to
+    other departments could otherwise read them). Restricted documents are never used.
+    A ticket with no department sees only org-wide documents.
+    """
+    department = ticket.department_id
+    return RetrievalScope(
+        all_departments=False,
+        department_ids=frozenset({department}) if department else frozenset(),
+        allow_restricted=False,
+    )
+
+
 async def triage_answer(db: AsyncSession, *, org_id: UUID, ticket: Ticket) -> str:
     """Stage 2: knowledge answer for the agent, or escalation when nothing supports one."""
     messages = await tickets_repo.list_messages(
@@ -169,8 +185,7 @@ async def triage_answer(db: AsyncSession, *, org_id: UUID, ticket: Ticket) -> st
         ticket=ticket,
         recent_messages=messages,
         org_id=org_id,
-        # System run: org-wide knowledge, never restricted documents.
-        scope=RetrievalScope(all_departments=True, allow_restricted=False),
+        scope=draft_scope(ticket),
         requested_by=None,  # not an agent's request, so it never counts against their daily cap
     )
     if suggestion.status != "escalated":

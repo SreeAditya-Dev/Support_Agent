@@ -14,7 +14,12 @@ ORG = uuid4()
 
 def _ticket() -> SimpleNamespace:
     return SimpleNamespace(
-        id=uuid4(), subject="Charged twice", body="b", assignee_id=None, status="new"
+        id=uuid4(),
+        subject="Charged twice",
+        body="b",
+        assignee_id=None,
+        status="new",
+        department_id=None,
     )
 
 
@@ -168,3 +173,17 @@ async def test_the_background_run_waits_for_the_ticket_to_be_committed(
 
     assert len(lookups) == 4
     assert routed == [ticket]
+
+
+def test_a_system_draft_only_sees_org_wide_and_the_ticket_department_knowledge() -> None:
+    department = uuid4()
+
+    scoped = at.draft_scope(SimpleNamespace(department_id=department))  # type: ignore[arg-type]
+    unscoped = at.draft_scope(SimpleNamespace(department_id=None))  # type: ignore[arg-type]
+
+    assert scoped.all_departments is False
+    assert scoped.department_ids == frozenset({department})
+    assert unscoped.all_departments is False
+    assert unscoped.department_ids == frozenset()
+    assert scoped.allow_restricted is False
+    assert unscoped.allow_restricted is False
