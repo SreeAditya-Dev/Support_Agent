@@ -20,7 +20,8 @@
   --chart-4: #3276e4;
   --chart-5: #ffd375;
   --popover: #fcfcfc;
-  --primary: #f2470c;
+  /* Darkened from #f2470c: white on it was 3.7:1, below AA 4.5:1 for 14px text. */
+  --primary: #d63a05;
   --sidebar: #f5f8fb;
   --secondary: #edf0f4;
   --background: #fdfdfd;
@@ -85,12 +86,13 @@
   --muted-foreground: #969696;
   --accent-foreground: #fefefe;
   --popover-foreground: #f0f0f0;
-  --primary-foreground: #ffffff;
+  /* Dark text: white on the brand orange is 3.7:1, #0a0a0a is 5.4:1. */
+  --primary-foreground: #0a0a0a;
   --sidebar-foreground: #f0f0f0;
   --secondary-foreground: #f0f0f0;
   --destructive-foreground: #ffffff;
   --sidebar-accent-foreground: #db3b06;
-  --sidebar-primary-foreground: #ffffff;
+  --sidebar-primary-foreground: #0a0a0a;
 }
 
 @theme inline {

@@ -10,10 +10,13 @@ import {
   LifeBuoyIcon,
   LogOutIcon,
   SettingsIcon,
+  SquarePenIcon,
+  TicketIcon,
   UserRoundCheckIcon,
   type LucideIcon,
 } from "lucide-react";
 
+import { BindingProblemsNotice } from "@/components/binding-problems-notice";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -43,10 +46,24 @@ type NavItem = {
   icon: LucideIcon;
   /** Omitted for items every authenticated user can see. */
   capability?: Capability;
+  /** Extra rule when one capability is not enough (e.g. requester-only items). */
+  visible?: (can: (capability: Capability) => boolean) => boolean;
 };
 
+// Agents hold `ticket:create` too, but they triage rather than file, so the
+// requester entries key off "can create but cannot view the internal queue".
+const isInternalUser = (can: (c: Capability) => boolean) => can("ticket:view");
+
 const NAV_ITEMS: NavItem[] = [
-  { href: "/", label: "Inbox", icon: InboxIcon },
+  { href: "/", label: "Inbox", icon: InboxIcon, visible: isInternalUser },
+  { href: "/", label: "My tickets", icon: TicketIcon, visible: (can) => !isInternalUser(can) },
+  {
+    href: "/tickets/new",
+    label: "New ticket",
+    icon: SquarePenIcon,
+    capability: "ticket:create",
+    visible: (can) => !isInternalUser(can),
+  },
   { href: "/escalations", label: "Escalations", icon: UserRoundCheckIcon, capability: "ticket:view" },
   { href: "/kb", label: "Knowledge base", icon: BookOpenIcon, capability: "kb:read" },
   { href: "/analytics", label: "Analytics", icon: BarChart3Icon, capability: "analytics:view" },
@@ -80,7 +97,9 @@ export function AppShell({
   const [signingOut, setSigningOut] = useState(false);
 
   const navItems = NAV_ITEMS.filter(
-    (item) => item.capability === undefined || can(item.capability),
+    (item) =>
+      (item.capability === undefined || can(item.capability)) &&
+      (item.visible?.(can) ?? true),
   );
 
   async function handleSignOut() {
@@ -91,6 +110,7 @@ export function AppShell({
 
   return (
     <SidebarProvider>
+      <BindingProblemsNotice />
       <Sidebar collapsible="icon">
         <SidebarHeader>
           <SidebarMenu>
@@ -121,7 +141,7 @@ export function AppShell({
                   const Icon = item.icon;
                   const active = isActive(pathname, item.href);
                   return (
-                    <SidebarMenuItem key={item.href}>
+                    <SidebarMenuItem key={`${item.href}:${item.label}`}>
                       <SidebarMenuButton
                         asChild
                         isActive={active}
@@ -185,9 +205,9 @@ export function AppShell({
         <SidebarRail />
       </Sidebar>
 
-      <SidebarInset>
-        <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b bg-background/90 px-4 backdrop-blur lg:px-6">
-          <SidebarTrigger className="-ml-1" />
+      <SidebarInset className="min-w-0">
+        <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b bg-background px-4 lg:px-6">
+          <SidebarTrigger className="-ml-1 size-11" />
           <Separator orientation="vertical" className="mx-1 h-4 md:hidden" />
           <span className="truncate text-sm font-medium md:hidden">TriageDesk</span>
           {org && (
@@ -197,12 +217,9 @@ export function AppShell({
           )}
         </header>
 
-        <main className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="flex min-w-0 max-w-2xl flex-col gap-1.5">
-              <p className="text-xs font-semibold tracking-[0.18em] text-primary uppercase">
-                TriageDesk
-              </p>
               <h1 className="text-3xl font-semibold tracking-tight text-balance">
                 {title}
               </h1>
@@ -214,7 +231,7 @@ export function AppShell({
           </div>
 
           <div className="flex min-w-0 flex-col gap-6">{children}</div>
-        </main>
+        </div>
       </SidebarInset>
     </SidebarProvider>
   );

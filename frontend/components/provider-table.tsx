@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  CopyIcon,
   EyeIcon,
   EyeOffIcon,
   KeyRoundIcon,
@@ -447,6 +448,16 @@ function DeleteProviderDialog({
   if (!credential) return null;
   const matches = confirmation.trim() === credential.label;
 
+  async function copyLabel() {
+    if (!credential) return;
+    try {
+      await navigator.clipboard.writeText(credential.label);
+      toast.success("Copied. Paste it below to confirm.");
+    } catch {
+      toast.error("Could not copy. Type it instead.");
+    }
+  }
+
   async function handleDelete() {
     if (!credential || !matches || submitting) return;
     setSubmitting(true);
@@ -483,13 +494,24 @@ function DeleteProviderDialog({
         {error && <ErrorAlert description={error} />}
 
         <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="provider-delete-confirm"
-            className="text-sm font-medium"
-          >
-            Type <span className="font-mono text-xs">{credential.label}</span>{" "}
-            to confirm
-          </label>
+          <div className="flex items-center gap-1">
+            <label
+              htmlFor="provider-delete-confirm"
+              className="text-sm font-medium"
+            >
+              Type <span className="font-mono text-xs">{credential.label}</span>{" "}
+              to confirm
+            </label>
+            <button
+              type="button"
+              onClick={() => void copyLabel()}
+              disabled={submitting}
+              aria-label={`Copy ${credential.label}`}
+              className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <CopyIcon className="size-3.5" />
+            </button>
+          </div>
           <Input
             id="provider-delete-confirm"
             value={confirmation}

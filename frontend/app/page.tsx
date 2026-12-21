@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useRouter } from "next/navigation";
 
 import { Inbox } from "@/components/inbox";
@@ -18,7 +18,12 @@ export default function Home() {
   }, [status, router]);
 
   if (status === "authenticated") {
-    return <Inbox />;
+    // Inbox reads `?ticket=`; Next requires a Suspense boundary around useSearchParams.
+    return (
+      <Suspense fallback={<SessionState status="loading" error={null} onRetry={() => void refresh()} />}>
+        <Inbox />
+      </Suspense>
+    );
   }
 
   return (

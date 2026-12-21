@@ -973,7 +973,7 @@ export function ProfileSheet({
                       key={group.name}
                       className="flex flex-col gap-2"
                     >
-                      <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      <h3 className="text-xs font-semibold text-muted-foreground">
                         {group.name}
                       </h3>
                       <div className="flex flex-col gap-2">

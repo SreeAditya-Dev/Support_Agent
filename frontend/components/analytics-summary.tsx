@@ -55,7 +55,7 @@ function Stat({
 }) {
   return (
     <div className="flex flex-col gap-1 rounded-xl border bg-muted/30 p-4">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+      <p className="text-xs font-medium text-muted-foreground">
         {statLabel}
       </p>
       <p className="text-2xl font-semibold tracking-tight tabular-nums">

@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { PlusIcon } from "lucide-react";
 
 import {
   ApiError,
@@ -14,24 +16,42 @@ import {
 import { useAuth } from "@/lib/auth-context";
 
 import { AppShell } from "@/components/app-shell";
-import { TicketComposer } from "@/components/ticket-composer";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { TicketDetailPanel } from "@/components/ticket-detail-panel";
-import { TicketList, type ListState } from "@/components/ticket-list";
+import {
+  inRequesterScope,
+  TicketList,
+  type ListState,
+  type RequesterScope,
+} from "@/components/ticket-list";
 
 export function Inbox() {
   const { user, org, refresh } = useAuth();
   const router = useRouter();
+  // `/tickets/new` lands here with the freshly opened ticket preselected.
+  const preselected = useSearchParams().get("ticket");
 
   const [statusFilter, setStatusFilter] = useState<TicketStatus | "all">("all");
   const [limit, setLimit] = useState(25);
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
+  const [scope, setScope] = useState<RequesterScope>("all");
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [listState, setListState] = useState<ListState>("loading");
   const [listError, setListError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(preselected);
   const [reloadToken, setReloadToken] = useState(0);
   const [teams, setTeams] = useState<Team[]>([]);
 
   const isInternal = user?.role === "owner" || user?.role === "agent";
+  const isRequester = user?.role === "requester";
+  // A requester has few tickets and no page-size control: load them in one request and
+  // split Active/Done on the client, since the API filters by a single status.
+  const effectiveLimit = isRequester ? 100 : limit;
+  const visibleTickets = isRequester
+    ? tickets.filter((ticket) => inRequesterScope(ticket.status, scope))
+    : tickets;
 
   // Team taxonomy only drives the agent/owner controls; requesters never fetch it.
   useEffect(() => {
@@ -59,7 +79,8 @@ export function Inbox() {
 
     listTickets({
       status: statusFilter === "all" ? undefined : statusFilter,
-      limit,
+      unassigned: isInternal && unassignedOnly,
+      limit: effectiveLimit,
     })
       .then((rows) => {
         if (!active) return;
@@ -90,33 +111,68 @@ export function Inbox() {
     return () => {
       active = false;
     };
-  }, [statusFilter, limit, reloadToken, router, refresh]);
+  }, [statusFilter, unassignedOnly, isInternal, effectiveLimit, reloadToken, router, refresh]);
+
+  // Switching Active/Done can hide the open ticket; fall back to the first visible one.
+  useEffect(() => {
+    if (!isRequester || visibleTickets.length === 0) return;
+    if (!visibleTickets.some((ticket) => ticket.id === selectedId)) {
+      setSelectedId(visibleTickets[0].id);
+    }
+  }, [isRequester, visibleTickets, selectedId]);
 
   const reloadList = useCallback(() => {
     setReloadToken((token) => token + 1);
   }, []);
 
-  function handleCreated(ticketId: string) {
-    setStatusFilter("all");
+  // Below lg the detail card stacks under the whole list; without this a tap on a row
+  // appears to do nothing because the detail is screens away.
+  function handleSelect(ticketId: string) {
     setSelectedId(ticketId);
-    reloadList();
+    if (window.matchMedia("(min-width: 1024px)").matches) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document
+      .getElementById("ticket-detail")
+      ?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
   }
 
   return (
     <AppShell
-      title="Inbox"
+      title={isRequester ? "My tickets" : "Inbox"}
       description={
-        org
-          ? `${org.name} · ${user?.name || user?.email || "loading"}`
-          : "Tickets, replies, and AI drafts for your organization."
+        isRequester
+          ? "Track replies and updates on the requests you have opened."
+          : org
+            ? `${org.name} · ${user?.name || user?.email || "loading"}`
+            : "Tickets, replies, and AI drafts for your organization."
+      }
+      actions={
+        isRequester ? (
+          <Button asChild>
+            <Link href="/tickets/new">
+              <PlusIcon data-icon="inline-start" />
+              New ticket
+            </Link>
+          </Button>
+        ) : undefined
       }
     >
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-6">
-          {/* Opening a ticket is a requester action; agents triage, they don't file. */}
-          {user && !isInternal && <TicketComposer onCreated={handleCreated} />}
+          {isInternal && (
+            <div className="flex items-center gap-3">
+              <Switch
+                id="unassigned-only"
+                checked={unassignedOnly}
+                onCheckedChange={setUnassignedOnly}
+              />
+              <Label htmlFor="unassigned-only" className="text-sm">
+                Unassigned only
+              </Label>
+            </div>
+          )}
           <TicketList
-            tickets={tickets}
+            tickets={visibleTickets}
             state={listState}
             error={listError}
             statusFilter={statusFilter}
@@ -124,19 +180,34 @@ export function Inbox() {
             selectedId={selectedId}
             onStatusFilterChange={setStatusFilter}
             onLimitChange={setLimit}
-            onSelect={setSelectedId}
+            onSelect={handleSelect}
+            audience={isRequester ? "requester" : "agent"}
+            scope={scope}
+            onScopeChange={setScope}
             onRefresh={reloadList}
+            emptyAction={
+              isRequester ? (
+                <Button asChild>
+                  <Link href="/tickets/new">
+                    <PlusIcon data-icon="inline-start" />
+                    New ticket
+                  </Link>
+                </Button>
+              ) : undefined
+            }
           />
         </div>
 
-        <TicketDetailPanel
-          key={selectedId ?? "empty"}
-          ticketId={selectedId}
-          teams={isInternal ? teams : []}
-          isInternal={Boolean(isInternal)}
-          onChanged={reloadList}
-          onOpenTicket={setSelectedId}
-        />
+        <div id="ticket-detail" className="min-w-0 scroll-mt-20">
+          <TicketDetailPanel
+            key={selectedId ?? "empty"}
+            ticketId={selectedId}
+            teams={isInternal ? teams : []}
+            isInternal={Boolean(isInternal)}
+            onChanged={reloadList}
+            onOpenTicket={setSelectedId}
+          />
+        </div>
       </div>
     </AppShell>
   );

@@ -19,15 +19,33 @@ import {
 import {
   Empty,
   EmptyDescription,
+  EmptyContent,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export type ListState = "loading" | "ready" | "error";
+
+/** Requesters pick between three plain buckets instead of seven triage statuses. */
+export type RequesterScope = "all" | "active" | "done";
+
+const DONE_STATUSES: ReadonlySet<TicketStatus> = new Set(["resolved", "closed"]);
+
+export function inRequesterScope(status: TicketStatus, scope: RequesterScope): boolean {
+  if (scope === "all") return true;
+  return scope === "done" ? DONE_STATUSES.has(status) : !DONE_STATUSES.has(status);
+}
+
+const SCOPE_TABS: Array<{ value: RequesterScope; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
+  { value: "done", label: "Done" },
+];
 
 const STATUS_OPTIONS: Array<{ value: TicketStatus | "all"; label: string }> = [
   { value: "all", label: "All statuses" },
@@ -55,6 +73,10 @@ export function TicketList({
   onLimitChange,
   onSelect,
   onRefresh,
+  emptyAction,
+  audience = "agent",
+  scope = "all",
+  onScopeChange,
 }: {
   tickets: Ticket[];
   state: ListState;
@@ -66,7 +88,16 @@ export function TicketList({
   onLimitChange: (value: number) => void;
   onSelect: (ticketId: string) => void;
   onRefresh: () => void;
+  /** Primary call to action shown when the unfiltered list is empty. */
+  emptyAction?: React.ReactNode;
+  /** Requesters see plain status words and no routing metadata. */
+  audience?: "agent" | "requester";
+  /** Requester-only filter; agents use `statusFilter` and `limit`. */
+  scope?: RequesterScope;
+  onScopeChange?: (scope: RequesterScope) => void;
 }) {
+  const isRequester = audience === "requester";
+  const filtered = isRequester ? scope !== "all" : statusFilter !== "all";
   return (
     <Card>
       <CardHeader>
@@ -75,8 +106,12 @@ export function TicketList({
             <CardTitle>Tickets</CardTitle>
             <CardDescription>
               {state === "ready"
-                ? `${tickets.length} shown${statusFilter === "all" ? "" : ` · ${statusFilter}`}`
-                : "Filter and open a ticket to read it."}
+                ? isRequester
+                  ? `${tickets.length} ${tickets.length === 1 ? "ticket" : "tickets"}`
+                  : `${tickets.length} shown${statusFilter === "all" ? "" : ` · ${statusFilter}`}`
+                : isRequester
+                  ? "Open a ticket to read it."
+                  : "Filter and open a ticket to read it."}
             </CardDescription>
           </div>
           <Button
@@ -98,6 +133,25 @@ export function TicketList({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
+        {isRequester ? (
+          <Tabs
+            value={scope}
+            onValueChange={(value) => onScopeChange?.(value as RequesterScope)}
+          >
+            <TabsList className="w-full group-data-[orientation=horizontal]/tabs:h-auto">
+              {SCOPE_TABS.map((tab) => (
+                <TabsTrigger
+                  key={tab.value}
+                  value={tab.value}
+                  disabled={state === "loading"}
+                  className="min-h-11"
+                >
+                  {tab.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <SelectField
             id="status-filter"
@@ -118,6 +172,7 @@ export function TicketList({
             disabled={state === "loading"}
           />
         </div>
+        )}
 
         <div aria-live="polite" aria-busy={state === "loading"}>
           {state === "loading" && <TicketListSkeleton />}
@@ -135,13 +190,16 @@ export function TicketList({
                 <EmptyMedia variant="icon">
                   <InboxIcon />
                 </EmptyMedia>
-                <EmptyTitle>No tickets here</EmptyTitle>
+                <EmptyTitle>{filtered ? "No tickets here" : "No tickets yet"}</EmptyTitle>
                 <EmptyDescription>
-                  {statusFilter === "all"
-                    ? "Create one above and it will appear in this list."
-                    : `No ${statusFilter} tickets. Try another status filter.`}
+                  {!filtered
+                    ? "Tickets show up here as soon as they are opened."
+                    : isRequester
+                      ? `Nothing is ${scope === "done" ? "solved or closed" : "active"} right now. Try another tab.`
+                      : `No ${statusFilter} tickets. Try another status filter.`}
                 </EmptyDescription>
               </EmptyHeader>
+              {!filtered && emptyAction && <EmptyContent>{emptyAction}</EmptyContent>}
             </Empty>
           )}
 
@@ -165,18 +223,22 @@ export function TicketList({
                         <span className="line-clamp-2 min-w-0 text-sm font-medium text-foreground">
                           {ticket.subject}
                         </span>
-                        <TicketStatusBadge status={ticket.status} />
+                        <TicketStatusBadge status={ticket.status} audience={audience} />
                       </span>
                       <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                         <span className="tabular-nums">{formatDate(ticket.created_at)}</span>
-                        {ticket.team && (
+                        {audience === "agent" && (
                           <>
+                            {ticket.team && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{ticket.team}</span>
+                              </>
+                            )}
                             <span aria-hidden="true">·</span>
-                            <span>{ticket.team}</span>
+                            <span className="capitalize">{ticket.channel}</span>
                           </>
                         )}
-                        <span aria-hidden="true">·</span>
-                        <span className="capitalize">{ticket.channel}</span>
                       </span>
                     </Button>
                   </li>

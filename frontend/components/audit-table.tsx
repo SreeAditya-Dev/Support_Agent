@@ -234,7 +234,7 @@ function AuditDetailSheet({
 
                 {metadataKeys.length > 0 && (
                   <div className="flex flex-col gap-2">
-                    <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    <p className="text-xs font-semibold text-muted-foreground">
                       Metadata
                     </p>
                     <pre className="rounded-lg border bg-muted/30 p-3 font-mono text-xs break-all whitespace-pre-wrap">
@@ -354,9 +354,6 @@ export function AuditTable() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 max-w-2xl flex-col gap-1">
-          <p className="text-xs font-semibold tracking-[0.18em] text-primary uppercase">
-            Security
-          </p>
           <h2 className="text-2xl font-semibold tracking-tight text-balance">
             Audit
           </h2>

@@ -94,7 +94,7 @@ function Breakdown({
   if (rows.length === 0) {
     return (
       <div className="flex flex-col gap-2 rounded-xl border p-4">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <h3 className="text-xs font-semibold text-muted-foreground">
           {title}
         </h3>
         <p className="text-sm text-muted-foreground">
@@ -108,7 +108,7 @@ function Breakdown({
 
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-xl border pt-4">
-      <h3 className="px-4 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+      <h3 className="px-4 text-xs font-semibold text-muted-foreground">
         {title}
       </h3>
       <Table>
@@ -262,7 +262,7 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="flex flex-col gap-0.5">
-                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                <p className="text-xs text-muted-foreground">
                   Total spend
                 </p>
                 <p className="text-lg font-semibold tabular-nums">
@@ -270,7 +270,7 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
                 </p>
               </div>
               <div className="flex flex-col gap-0.5">
-                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                <p className="text-xs text-muted-foreground">
                   Per ticket
                 </p>
                 <p className="text-lg font-semibold tabular-nums">
@@ -280,7 +280,7 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
                 </p>
               </div>
               <div className="flex flex-col gap-0.5">
-                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                <p className="text-xs text-muted-foreground">
                   Calls
                 </p>
                 <p className="text-lg font-semibold tabular-nums">
@@ -288,7 +288,7 @@ export function CostAnalyticsPanel({ windowFrom }: { windowFrom?: string }) {
                 </p>
               </div>
               <div className="flex flex-col gap-0.5">
-                <p className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                <p className="text-xs text-muted-foreground">
                   Tickets billed
                 </p>
                 <p className="text-lg font-semibold tabular-nums">

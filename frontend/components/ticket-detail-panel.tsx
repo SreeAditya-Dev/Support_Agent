@@ -43,6 +43,17 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -105,7 +116,7 @@ export function TicketDetailPanel({
   showResolutionAction?: boolean;
 }) {
   const router = useRouter();
-  const { refresh } = useAuth();
+  const { refresh, user } = useAuth();
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [state, setState] = useState<DetailState>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -294,23 +305,45 @@ export function TicketDetailPanel({
               <Badge variant="secondary" className="tabular-nums">
                 {formatDate(ticket.created_at)}
               </Badge>
-              <Badge variant="secondary" className="capitalize">
-                {ticket.channel}
-              </Badge>
-              <Badge variant="outline">{ticket.team ?? "Unassigned"}</Badge>
-              {ticket.priority && (
-                <Badge variant="secondary" className="capitalize">
-                  {ticket.priority}
-                </Badge>
-              )}
-              {ticket.confidence !== null && (
-                <Badge variant="outline" className="tabular-nums">
-                  confidence {ticket.confidence.toFixed(2)}
-                </Badge>
+              {isInternal && (
+                <>
+                  <Badge variant="secondary" className="capitalize">
+                    {ticket.channel}
+                  </Badge>
+                  <Badge variant="outline">{ticket.team ?? "Unassigned"}</Badge>
+                  {ticket.priority && (
+                    <Badge variant="secondary" className="capitalize">
+                      {ticket.priority}
+                    </Badge>
+                  )}
+                  {ticket.confidence !== null && (
+                    <Badge variant="outline" className="tabular-nums">
+                      confidence {ticket.confidence.toFixed(2)}
+                    </Badge>
+                  )}
+                </>
               )}
             </CardDescription>
             <CardAction className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
-              <TicketStatusBadge status={ticket.status} />
+              <TicketStatusBadge
+                status={ticket.status}
+                audience={isInternal ? "agent" : "requester"}
+              />
+              {isInternal && user && ticket.assignee_id !== user.id && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void applyPatch({ assignee_id: user.id })}
+                >
+                  <UserRoundCheckIcon data-icon="inline-start" />
+                  Assign to me
+                </Button>
+              )}
+              {isInternal && user && ticket.assignee_id === user.id && (
+                <Badge variant="secondary">Assigned to you</Badge>
+              )}
               {showResolutionAction && ticket.status === "escalated" && (
                 <Button
                   type="button"
@@ -444,8 +477,10 @@ export function TicketDetailPanel({
             <div className="flex flex-col gap-2">
               <h3 className="text-sm font-semibold">Messages</h3>
               {ticket.messages.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No replies yet. Start the conversation below.
+                <p className="text-sm text-muted-foreground text-pretty">
+                  {isInternal
+                    ? "No replies yet. Start the conversation below."
+                    : "We have your ticket. A person reviews it before anyone replies, and the reply will appear here. You can add more detail below at any time."}
                 </p>
               ) : (
                 <ol className="flex flex-col gap-3">
@@ -544,15 +579,31 @@ export function TicketDetailPanel({
                   </Button>
 
                   {!isInternal && ticket.status !== "closed" && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void applyPatch({ status: "closed" })}
-                    >
-                      <CircleXIcon data-icon="inline-start" />
-                      Close ticket
-                    </Button>
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button type="button" variant="outline" disabled={busy}>
+                          <CircleXIcon data-icon="inline-start" />
+                          Close ticket
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>Close this ticket?</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            Close it only if you no longer need help with this. To keep the
+                            conversation going, send a reply instead.
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Keep open</AlertDialogCancel>
+                          <AlertDialogAction
+                            onClick={() => void applyPatch({ status: "closed" })}
+                          >
+                            Close ticket
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
                   )}
                 </div>
               </form>

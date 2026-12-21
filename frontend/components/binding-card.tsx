@@ -117,9 +117,6 @@ export function BindingCard({
       <CardHeader className="px-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
-            <p className="text-xs font-semibold tracking-[0.18em] text-primary uppercase">
-              {meta.label}
-            </p>
             <CardTitle className="text-base">{meta.label} model</CardTitle>
             <p className="text-sm text-muted-foreground">{meta.description}</p>
           </div>

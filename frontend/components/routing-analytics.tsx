@@ -112,7 +112,7 @@ function Stat({
 }) {
   return (
     <div className="flex flex-col gap-1 rounded-xl border bg-muted/30 p-4">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+      <p className="text-xs font-medium text-muted-foreground">
         {statLabel}
       </p>
       <p className="text-2xl font-semibold tracking-tight tabular-nums">
@@ -290,7 +290,7 @@ export function RoutingAnalyticsPanel() {
 
               <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
                 <div className="flex flex-col gap-4 rounded-xl border p-4">
-                  <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
                     Threshold bands
                   </h3>
                   <ul className="flex flex-col gap-4">
@@ -333,7 +333,7 @@ export function RoutingAnalyticsPanel() {
                 </div>
 
                 <div className="rounded-xl border">
-                  <h3 className="px-4 pt-4 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  <h3 className="px-4 pt-4 text-xs font-semibold text-muted-foreground">
                     By predicted team
                   </h3>
                   {byTeam.length === 0 ? (

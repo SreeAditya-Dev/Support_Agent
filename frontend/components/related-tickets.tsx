@@ -168,7 +168,7 @@ export function RelatedTickets({
 
                   {item.prior_resolution ? (
                     <div className="flex flex-col gap-1.5 rounded-xl border bg-card p-3">
-                      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                      <p className="text-xs font-medium text-muted-foreground">
                         How it was resolved
                       </p>
                       <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">

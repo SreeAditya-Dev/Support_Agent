@@ -154,7 +154,7 @@ export function EscalatePanel({
               </AlertDescription>
             </Alert>
             <div className="flex flex-col gap-1.5 rounded-xl border bg-muted/40 p-3">
-              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <p className="text-xs font-medium text-muted-foreground">
                 Handoff summary
               </p>
               <p className="text-sm leading-relaxed whitespace-pre-wrap">

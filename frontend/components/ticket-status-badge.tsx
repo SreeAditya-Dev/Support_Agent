@@ -12,6 +12,16 @@ import type { TicketStatus } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
+/** What a requester sees. Triage vocabulary ("pending", "escalated") means nothing to them. */
+const REQUESTER_LABELS: Record<TicketStatus, string> = {
+  new: "Received",
+  open: "In progress",
+  pending: "In progress",
+  resolved: "Solved",
+  escalated: "With a specialist",
+  closed: "Closed",
+};
+
 const STATUS_META: Record<
   TicketStatus,
   { label: string; icon: LucideIcon; className: string }
@@ -51,20 +61,22 @@ const STATUS_META: Record<
 export function TicketStatusBadge({
   status,
   className,
+  audience = "agent",
 }: {
   status: TicketStatus;
   className?: string;
+  audience?: "agent" | "requester";
 }) {
   const meta = STATUS_META[status];
   const Icon = meta.icon;
 
   return (
     <Badge
-      variant={status === "escalated" ? "destructive" : "outline"}
+      variant={status === "escalated" && audience === "agent" ? "destructive" : "outline"}
       className={cn(meta.className, className)}
     >
       <Icon data-icon="inline-start" />
-      {meta.label}
+      {audience === "requester" ? REQUESTER_LABELS[status] : meta.label}
     </Badge>
   );
 }

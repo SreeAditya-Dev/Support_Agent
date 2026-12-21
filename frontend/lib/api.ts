@@ -170,6 +170,7 @@ export type TicketListParams = {
   status?: TicketStatus;
   teamId?: string;
   assigneeId?: string;
+  unassigned?: boolean;
   limit?: number;
 };
 
@@ -439,6 +440,7 @@ export function listTickets(params: TicketListParams = {}) {
     status: params.status,
     team_id: params.teamId,
     assignee_id: params.assigneeId,
+    unassigned: params.unassigned ? "true" : undefined,
     limit: params.limit,
   });
   return request<Ticket[]>(`/api/v1/tickets${query}`);
@@ -1296,7 +1298,8 @@ export type ProviderKind =
   | "openai"
   | "nvidia"
   | "azure_openai"
-  | "openai_compatible";
+  | "openai_compatible"
+  | "mistral";
 
 export type ProviderStatus = "unverified" | "ok" | "error" | "disabled";
 
@@ -1398,6 +1401,7 @@ export type OverviewData = {
   bindings: ModelBinding[];
   counts: OrgCounts;
   recent_audit: AuditEntry[];
+  auto_triage: boolean;
 };
 
 export type UsageLine = {
@@ -1464,6 +1468,25 @@ export type EmbeddingImpact = {
 // Admin API functions
 export function getOverview() {
   return request<OverviewData>("/api/v1/admin/overview");
+}
+
+export function setAutoTriage(enabled: boolean) {
+  return request<{ enabled: boolean }>("/api/v1/admin/auto-triage", {
+    method: "PUT",
+    body: { enabled },
+  });
+}
+
+/** A configured model binding that cannot serve calls (`GET /admin/model-bindings/problems`). */
+export type BindingProblem = {
+  purpose: string;
+  model_id: string;
+  provider: string;
+  reason: string;
+};
+
+export function listBindingProblems() {
+  return request<BindingProblem[]>("/api/v1/admin/model-bindings/problems");
 }
 
 export function getUsage() {
