@@ -362,7 +362,7 @@ SCHEMA_STATEMENTS = [
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         kind text NOT NULL CHECK (kind IN
-            ('google','anthropic','openai','nvidia','azure_openai','openai_compatible')),
+            ('google','anthropic','openai','nvidia','azure_openai','openai_compatible','mistral')),
         label text NOT NULL,
         base_url text NULL,
         api_key_ciphertext text NULL,
@@ -415,6 +415,12 @@ SCHEMA_STATEMENTS = [
 {_PRESET_ROWS}
     ) AS v(role, capabilities)
     ON CONFLICT (org_id, role) DO NOTHING
+    """,
+    # Mirror of migration 0013: widen the kind CHECK on databases created before `mistral`.
+    "ALTER TABLE provider_credentials DROP CONSTRAINT IF EXISTS provider_credentials_kind_check",
+    """
+    ALTER TABLE provider_credentials ADD CONSTRAINT provider_credentials_kind_check
+        CHECK (kind IN ('google','anthropic','openai','nvidia','azure_openai','openai_compatible','mistral'))
     """,
     # retrieval: HNSW for vectors, GIN for full-text
     """

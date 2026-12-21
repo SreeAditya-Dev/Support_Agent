@@ -75,3 +75,21 @@ def test_model_calls_metadata_has_a_migration() -> None:
     assert migration.exists()
     text = migration.read_text(encoding="utf-8")
     assert "ALTER TABLE model_calls ADD COLUMN IF NOT EXISTS metadata" in text
+
+
+def test_provider_tables_rls_policy_uses_app_org_id() -> None:
+    """0010 keyed provider RLS on ``app.current_org_id``; requests set ``app.org_id``."""
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0012_provider_config_rls.py"
+    )
+    assert migration.exists()
+    text = migration.read_text(encoding="utf-8")
+    for table in ("provider_credentials", "model_bindings"):
+        assert f'"{table}"' in text
+    assert "DROP POLICY IF EXISTS {table}_tenant_isolation ON {table}" in text
+    assert "_USING = \"org_id = NULLIF(current_setting('app.org_id', true), '')::uuid\"" in text
+    assert "FORCE ROW LEVEL SECURITY" in text
+    assert "WITH CHECK" in text
