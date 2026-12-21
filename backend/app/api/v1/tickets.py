@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, DbSession, TicketScopeDep
@@ -39,15 +39,17 @@ from app.domain.schemas import (
     TicketPriority,
     TicketStatus,
 )
+from app.providers.base import GenerationProvider, ProviderUnavailableError
 from app.providers.registry import get_generation_provider
 from app.repositories import escalations as escalations_repo
 from app.repositories import feedback as feedback_repo
-from app.repositories import model_calls as mc_repo
 from app.repositories import routing as routing_repo
 from app.repositories import suggestions as suggestions_repo
 from app.repositories import teams as teams_repo
 from app.repositories import tickets as tickets_repo
 from app.repositories import users as users_repo
+from app.services import auto_triage
+from app.services.answering import get_generation_provider as org_generation_provider
 from app.services.dedupe import related_tickets as find_related
 from app.services.permissions import (
     REQUESTER,
@@ -141,6 +143,7 @@ async def create_ticket(
     payload: TicketCreate,
     user: CurrentUser,
     db: DbSession,
+    background_tasks: BackgroundTasks,
 ) -> TicketDetail:
     requester_id = user.id
     if payload.requester_email is not None and user.role != REQUESTER:
@@ -163,6 +166,9 @@ async def create_ticket(
         body=payload.body,
         channel=payload.channel.value,
     )
+    if await auto_triage.is_enabled(db, user.org_id):
+        # Runs after the response (and after this request's commit); it never raises.
+        background_tasks.add_task(auto_triage.run_in_background, user.org_id, ticket.id)
     return await _detail(db, user, ticket)
 
 
@@ -174,6 +180,7 @@ async def list_tickets(
     status: TicketStatus | None = None,
     team_id: UUID | None = None,
     assignee_id: UUID | None = None,
+    unassigned: bool | None = Query(default=None),
     needs_review: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[Ticket]:
@@ -185,6 +192,7 @@ async def list_tickets(
         status=status.value if status is not None else None,
         team_id=team_id,
         assignee_id=assignee_id,
+        unassigned=unassigned,
         needs_review=needs_review,
         scope=department_scope,
         limit=limit,
@@ -313,71 +321,7 @@ async def route_existing_ticket(
 
     ticket = await visible_ticket(db, user, ticket_id, scope)
 
-    # Build org taxonomy from the DB; fall back to defaults when the org has no teams.
-    org_teams_list = await teams_repo.list_teams(db, org_id=user.org_id, include_inactive=False)
-    org_taxonomy: dict[str, str] | None = None
-    if org_teams_list:
-        org_taxonomy = {
-            t.name: (t.description or t.name) for t in org_teams_list
-        }
-
-    result = await route_ticket(
-        RouteRequest(subject=ticket.subject, body=ticket.body),
-        teams=org_taxonomy,
-        db=db,
-        org_id=user.org_id,
-    )
-
-    # Persist evidence envelope in the probabilities JSONB column.
-    evidence: dict[str, object] = {
-        **result.probabilities,
-        "in_scope": result.in_scope,
-        "severity": result.severity,
-        "churn_risk": result.churn_risk,
-        "margin": result.margin,
-        "decision": result.decision,
-        "fallback_stage": result.fallback_stage,
-        "injection_suspected": result.injection_suspected,
-    }
-
-    # Assignment: only auto/review bands set team_id; human band leaves it intact.
-    if result.decision in ("auto", "review"):
-        team = await teams_repo.get_team_by_name(db, org_id=user.org_id, name=result.team)
-        if team is not None:
-            ticket.team_id = team.id
-            # Routing behavior is unchanged except the department follows the
-            # routed team (plan §6); a team with no department leaves it org-wide.
-            ticket.department_id = team.department_id
-
-    await routing_repo.record(
-        db,
-        ticket_id=ticket.id,
-        model=result.model,
-        predicted_team=result.team,
-        confidence=result.confidence,
-        latency_ms=result.latency_ms,
-        cost_usd=result.cost_usd,
-        probabilities=evidence,
-    )
-
-    # Record model call in the cost ledger (Week 5: closes the routing gap).
-    _provider = "gemini" if "gemini" in result.model.lower() else (
-        "fake" if "fake" in result.model.lower() else result.model.split(":")[0]
-    )
-    await mc_repo.record(
-        db,
-        org_id=user.org_id,
-        ticket_id=ticket.id,
-        purpose="routing",
-        provider=_provider,
-        model=result.model,
-        input_tokens=0,  # Decision 1 is zero-output-token; input tokens not exposed
-        output_tokens=0,
-        cost_usd=result.cost_usd,
-        latency_ms=result.latency_ms,
-    )
-
-    return result
+    return await auto_triage.route_and_assign(db, org_id=user.org_id, ticket=ticket)
 
 
 @router.post("/route/preview", response_model=RouteResponse)
@@ -475,12 +419,21 @@ _FALLBACK_SUMMARY = (
 )
 
 
+class _NoModel:
+    """Stands in when the org's generation binding is broken: always fails, so the caller
+    uses its deterministic template."""
+
+    async def answer(self, **_: object) -> object:
+        raise ProviderUnavailableError("the generation model is not available")
+
+
 async def _build_escalation_summary(
     ticket: TicketModel,
     reason: str,
     note: str | None,
     latest_suggestion_status: str | None,
     latest_groundedness: float | None,
+    provider: GenerationProvider | None = None,
 ) -> str:
     """Generate a handoff summary using the generation provider.
 
@@ -506,7 +459,7 @@ async def _build_escalation_summary(
     )
 
     try:
-        gen_provider = get_generation_provider()
+        gen_provider = provider if provider is not None else get_generation_provider()
         result = await gen_provider.answer(question=prompt, context_chunks=[])
         if result.answer and result.answer.strip():
             return result.answer.strip()
@@ -562,6 +515,13 @@ async def escalate_ticket(
         db, org_id=user.org_id, ticket_id=ticket.id
     )
 
+    # The org's configured generation model writes the summary. When it is broken the plain
+    # template is used; this never reaches for the .env provider instead.
+    try:
+        summary_provider: GenerationProvider = await org_generation_provider(db, user.org_id)
+    except ProviderUnavailableError:
+        summary_provider = _NoModel()
+
     # Generate (or fall back to) the handoff summary. Never raises.
     summary = await _build_escalation_summary(
         ticket,
@@ -569,6 +529,7 @@ async def escalate_ticket(
         note=payload.note,
         latest_suggestion_status=latest_sugg_status,
         latest_groundedness=latest_groundedness,
+        provider=summary_provider,
     )
 
     # Persist the summary as an internal message so agents see it but requesters don't.

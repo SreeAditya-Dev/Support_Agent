@@ -123,6 +123,7 @@ async def list_tickets(
     status: str | None = None,
     team_id: UUID | None = None,
     assignee_id: UUID | None = None,
+    unassigned: bool | None = None,
     needs_review: bool | None = None,
     scope: TicketScope | None = None,
     limit: int = 50,
@@ -153,6 +154,8 @@ async def list_tickets(
         statement = statement.where(Ticket.team_id == team_id)
     if assignee_id is not None:
         statement = statement.where(Ticket.assignee_id == assignee_id)
+    if unassigned:
+        statement = statement.where(Ticket.assignee_id.is_(None))
     if needs_review is not None:
         # Correlated subquery: latest routing decision band stored in probabilities JSONB.
         band_sub = _latest_decision_band_subquery()
@@ -225,7 +228,7 @@ async def create_message(
     *,
     org_id: UUID,
     ticket_id: UUID,
-    author_id: UUID,
+    author_id: UUID | None,
     role: str,
     body: str,
     is_internal: bool = False,

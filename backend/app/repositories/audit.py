@@ -33,6 +33,7 @@ DEPARTMENT_MEMBERS_SET = "department.members_set"
 TEAM_CREATED = "team.created"
 TEAM_UPDATED = "team.updated"
 ACCESS_UPDATED = "access.updated"
+AUTO_TRIAGE_CHANGED = "auto_triage.changed"
 
 
 async def record(

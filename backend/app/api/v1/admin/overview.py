@@ -27,6 +27,7 @@ from app.domain.models import (
     User,
 )
 from app.domain.schemas import (
+    AutoTriageSetting,
     OrganizationRead,
     OverviewBudget,
     OverviewCounts,
@@ -35,7 +36,7 @@ from app.domain.schemas import (
     UsageRead,
 )
 from app.repositories import audit as audit_repo
-from app.services import pricing
+from app.services import auto_triage, pricing
 from app.services.provider_config import ProviderConfigService
 
 router = APIRouter(tags=["admin"])
@@ -95,7 +96,31 @@ async def overview(subject: OrgAdmin, db: DbSession) -> OverviewRead:
         bindings=bindings,
         counts=counts,
         recent_audit=[serialize_entry(entry, names.get(entry.actor_id)) for entry in recent],
+        auto_triage=await auto_triage.is_enabled(db, org_id),
     )
+
+
+@router.put("/auto-triage", response_model=AutoTriageSetting)
+async def set_auto_triage(
+    payload: AutoTriageSetting, subject: OrgAdmin, db: DbSession
+) -> AutoTriageSetting:
+    """Owner switch for the ticket pipeline (see ``app.services.auto_triage``)."""
+    org_id = subject_org_id(subject)
+    previous = await auto_triage.set_enabled(db, org_id, payload.enabled)
+    if previous is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found")
+    if previous != payload.enabled:
+        await audit_repo.record(
+            db,
+            org_id=org_id,
+            actor_id=subject.user_id,
+            action=audit_repo.AUTO_TRIAGE_CHANGED,
+            entity="organization",
+            entity_id=org_id,
+            before={"enabled": previous},
+            after={"enabled": payload.enabled},
+        )
+    return payload
 
 
 @router.get("/usage", response_model=UsageRead)
